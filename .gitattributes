@@ -2,3 +2,6 @@
 .zshrc-windows text eol=lf
 install.sh     text eol=lf
 install-windows.sh text eol=lf
+zsh/*.zsh                  text eol=lf
+windows/farmstack-bin/*    text eol=lf
+windows/farmstack-bin/*.cmd text eol=crlf

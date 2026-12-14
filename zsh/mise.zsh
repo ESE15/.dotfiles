@@ -14,6 +14,10 @@ _dotfiles_mise_home_configured() {
   local directory=$HOME
   local -a declarations
   while true; do
+    # Git Bash's virtual / is outside mise's native Windows directory chain.
+    if [[ $directory == / && $OSTYPE == (msys*|mingw*|cygwin*) ]]; then
+      return 1
+    fi
     declarations=("$directory"/{mise,.mise}{,.*}.toml(N)
                   "$directory"/{mise,.mise,.config/mise,.config/mise.toml,.tool-versions,.node-version,.nvmrc}(N)
                   "$directory"/.config/mise.*.toml(N))
