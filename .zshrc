@@ -1,9 +1,11 @@
 #vim: sw=2 ts=2
 
-#
-# macOS considerations
-#
-
+case $OSTYPE in
+  darwin*) dotfiles_os=macos ;;
+  msys*|mingw*|cygwin*) dotfiles_os=git-bash ;;
+  linux*) dotfiles_os=linux ;;
+  *) dotfiles_os=other ;;
+esac
 
 #
 # zinit
@@ -35,9 +37,13 @@ if [[ -f ${ZINIT_HOME}/zinit.zsh ]]; then
     @nodenv/node-build
 
   # pyenv
+  dotfiles_pyenv_clone='PYENV_ROOT=$PWD ./bin/pyenv init - > zpyenv.zsh'
+  if [[ $dotfiles_os == macos ]]; then
+    dotfiles_pyenv_clone='PYENV_ROOT=$PWD ./bin/pyenv init - | grep -v "^command pyenv rehash$" > zpyenv.zsh'
+  fi
   zinit wait"" lucid for \
     atinit'export PYENV_ROOT=$PWD' \
-    atclone'PYENV_ROOT=$PWD ./bin/pyenv init - > zpyenv.zsh' \
+    atclone"$dotfiles_pyenv_clone" \
     atpull"%atclone" \
     src"zpyenv.zsh" nocompile"!" sbin"bin/pyenv" \
     pyenv/pyenv
@@ -53,14 +59,20 @@ if [[ -f ${ZINIT_HOME}/zinit.zsh ]]; then
   #   pyenv/pyenv-virtualenv
 
 
-  # useful tools
+  # fzf release names differ under Git Bash.
+  dotfiles_fzf=(from"gh-r" sbin"fzf" nocompile junegunn/fzf)
+  if [[ $dotfiles_os == git-bash ]]; then
+    dotfiles_fzf=(from"gh-r" bpick"*windows*amd64*" sbin"fzf.exe -> fzf" nocompile junegunn/fzf)
+  fi
+  dotfiles_fzf_keys=()
+  if [[ -t 0 && -t 1 ]]; then
+    dotfiles_fzf_keys=(https://github.com/junegunn/fzf/raw/master/shell/{"completion","key-bindings"}.zsh)
+  fi
   zinit for \
-    from"gh-r" sbin"fzf" nocompile junegunn/fzf \
-    https://github.com/junegunn/fzf/raw/master/shell/{"completion","key-bindings"}.zsh \
-    sbin"kubectx;kubens" nocompile ahmetb/kubectx \
-    from"gh-r" mv"yq* -> yq" sbin"yq" nocompile mikefarah/yq
+      "${dotfiles_fzf[@]}" "${dotfiles_fzf_keys[@]}" \
+      sbin"kubectx;kubens" nocompile ahmetb/kubectx \
+      from"gh-r" mv"yq* -> yq" sbin"yq" nocompile mikefarah/yq
 
-  # completions
   zinit wait"" lucid light-mode for \
     atinit'zicompinit; zicdreplay' zdharma-continuum/fast-syntax-highlighting \
     zsh-users/zsh-autosuggestions \
@@ -73,18 +85,20 @@ if [[ -f ${ZINIT_HOME}/zinit.zsh ]]; then
   zinit wait"" lucid for \
     as"program" pick"git-select-branch" autoload"git-select-branch" tirr-c/git-select-branch
 
-  # powerlevel10k
-  # Enable Powerlevel10k instant prompt. Should stay close to the top of ~/.zshrc.
-  # Initialization code that may require console input (password prompts, [y/n]
-  # confirmations, etc.) must go above this block; everything else may go below.
-  if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
-    source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
-  fi
+  if [[ -t 0 && -t 1 ]]; then
+    # powerlevel10k
+    # Enable Powerlevel10k instant prompt. Should stay close to the top of ~/.zshrc.
+    # Initialization code that may require console input (password prompts, [y/n]
+    # confirmations, etc.) must go above this block; everything else may go below.
+    if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
+      source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
+    fi
 
-  # To customize prompt, run `p10k configure` or edit ~/.p10k.zsh.
-  zinit for \
-    atload"! [[ ! -f ~/.p10k.zsh ]] | source ~/.p10k.zsh" \
-    romkatv/powerlevel10k
+    # To customize prompt, run `p10k configure` or edit ~/.p10k.zsh.
+    zinit for \
+      atload"! [[ ! -f ~/.p10k.zsh ]] | source ~/.p10k.zsh" \
+      romkatv/powerlevel10k
+  fi
 fi
 
 # 
@@ -167,15 +181,19 @@ export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm
 [ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"  # This loads nvm bash_completion
 
-export PATH="$PATH:`yarn global bin`"
+if [[ $dotfiles_os != git-bash ]] && (( $+commands[yarn] )) && dotfiles_yarn_bin=$(yarn global bin 2>/dev/null) && [[ -n $dotfiles_yarn_bin ]]; then
+  path+=("$dotfiles_yarn_bin")
+fi
 
-source <(kubectl completion zsh)
+if [[ $dotfiles_os != git-bash ]] && (( $+commands[kubectl] )); then
+  source <(kubectl completion zsh)
+fi
 
 # zsh 세팅
 HISTSIZE=50000
 SAVEHIST=50000
 setopt INC_APPEND_HISTORY # 명령어 실행할 때마다 히스토리 추가
-setopt SHARE_HISTORY # 터미널 간 같은 히스토리 공유 
+[[ $dotfiles_os != macos ]] && setopt SHARE_HISTORY # 터미널 간 같은 히스토리 공유
 setopt EXTENDED_HISTORY # 타임스탬프 저장
 
 
@@ -191,7 +209,7 @@ alias lt='lsd --tree --no-symlink'
 alias la='ls -la'
 alias tf='terraform'
 alias curlTime="curl -w \"@$HOME/.dotfiles/benchFormat.txt\" "
-alias curl=curlTime
+[[ $dotfiles_os != macos ]] && alias curl=curlTime
 alias dps='docker ps --format "table {{.ID}}\t{{.Image}}\t{{.Status}}\t{{.Names}}"'
 alias dpsa='dps -a'
 alias clean-branches="git branch -r | awk '{print \$1}' | egrep -v -f /dev/fd/0 <(git branch -vv | grep origin) | awk '{print \$1}' | xargs git branch -D"
@@ -199,7 +217,7 @@ alias clean-local-branches="git branch -vv | awk '\$3 !~ /\\[origin/ {print \$1}
 alias branch-clear="clean-branches || clean-local-branches"
 alias hist="history -i -50" 
 
-source ~/.profile
+[[ $dotfiles_os == linux && -r ~/.profile ]] && source ~/.profile
 
 # pnpm
 export PNPM_HOME="/home/jhlee11/.local/share/pnpm"
@@ -209,10 +227,8 @@ case ":$PATH:" in
 esac
 # pnpm end
 
-PATH=$PATH:/mnt/c/Users/Cookapps/AppData/Local/Programs/cursor
 export PATH="$HOME/.local/bin:$PATH"
 
-alias ascii-art='/home/jhlee11/playgrounds/high-res-ascii-painter/ascii-painter.sh '
 saveclip() {
   local name=${1:-clip-$(date +%Y%m%d_%H%M%S).png}
   local win=$(wslpath -w "$PWD/$name")
@@ -221,5 +237,26 @@ saveclip() {
 }
 export GIT_DISCOVERY_ACROSS_FILESYSTEM=1
 
-eval "$(direnv hook zsh)"
+if (( $+commands[direnv] )); then
+  eval "$(direnv hook zsh)"
+fi
 
+[[ -r ~/.zshrc.local ]] && source ~/.zshrc.local
+
+# Unix Nix installs provide one of these profile scripts.
+if [[ $dotfiles_os == linux || $dotfiles_os == macos ]]; then
+  if [[ -r /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]]; then
+    source /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
+  elif [[ -r ~/.nix-profile/etc/profile.d/nix.sh ]]; then
+    source ~/.nix-profile/etc/profile.d/nix.sh
+  fi
+fi
+
+# Activate last so repo runtimes take precedence over the Nix profile.
+if (( $+commands[mise] )); then
+  dotfiles_mise_init=$(command mise activate zsh) && eval "$dotfiles_mise_init"
+elif [[ $dotfiles_os == git-bash ]] && (( $+commands[mise.exe] )); then
+  dotfiles_mise_init=$(command mise.exe activate zsh) && eval "$dotfiles_mise_init"
+fi
+
+unset dotfiles_os dotfiles_fzf dotfiles_fzf_keys dotfiles_pyenv_clone dotfiles_yarn_bin dotfiles_mise_init

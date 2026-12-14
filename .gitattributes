@@ -1,0 +1,4 @@
+.zshrc         text eol=lf
+.zshrc-windows text eol=lf
+install.sh     text eol=lf
+install-windows.sh text eol=lf
