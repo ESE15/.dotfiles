@@ -253,10 +253,12 @@ if [[ $dotfiles_os == linux || $dotfiles_os == macos ]]; then
 fi
 
 # Activate last so repo runtimes take precedence over the Nix profile.
-if (( $+commands[mise] )); then
-  dotfiles_mise_init=$(command mise activate zsh) && eval "$dotfiles_mise_init"
-elif [[ $dotfiles_os == git-bash ]] && (( $+commands[mise.exe] )); then
-  dotfiles_mise_init=$(command mise.exe activate zsh) && eval "$dotfiles_mise_init"
+dotfiles_zsh_dir=${${(%):-%x}:A:h}/zsh
+if (( $+commands[mise] )) || { [[ $dotfiles_os == git-bash ]] && (( $+commands[mise.exe] )); }; then
+  source "$dotfiles_zsh_dir/mise.zsh"
+fi
+if [[ $dotfiles_os == git-bash ]] && (( $+commands[pnpm] )); then
+  source "$dotfiles_zsh_dir/farmstack-git-bash.zsh"
 fi
 
-unset dotfiles_os dotfiles_fzf dotfiles_fzf_keys dotfiles_pyenv_clone dotfiles_yarn_bin dotfiles_mise_init
+unset dotfiles_os dotfiles_fzf dotfiles_fzf_keys dotfiles_pyenv_clone dotfiles_yarn_bin dotfiles_zsh_dir

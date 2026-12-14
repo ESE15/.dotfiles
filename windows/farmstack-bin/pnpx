@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+if [ "$#" -eq 1 ] && [ "$1" = husky ] && [ -r node_modules/husky/bin.js ]; then
+  exec node node_modules/husky/bin.js
+fi
+exec pnpm dlx "$@"

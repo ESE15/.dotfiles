@@ -17,6 +17,10 @@ Windows의 `.zshrc`는 관리자 권한이나 NTFS 심볼릭 링크 없이 작�
 
 공통 설정을 적용한 뒤 `~/.zshrc.local`을 읽습니다. macOS와 Linux에서는 존재하는 Nix 프로필을 불러옵니다. 그 뒤 설치된 mise를 현재 zsh 안에서 활성화합니다. Nix로 설치한 공통 CLI와 레포별 런타임을 함께 쓰면 레포 안의 런타임은 mise가 선택합니다. Windows에서도 Git Bash에서 `mise` 또는 `mise.exe`를 찾으면 같은 zsh 훅을 불러옵니다. `--zsh-only`는 두 도구를 설치하지 않습니다.
 
+mise 설정이 없는 홈 폴더에서 시작하면 첫 디렉터리 이동 또는 `mise` 실행까지 활성화를 미룹니다. 설정이 있는 홈이나 다른 폴더에서 시작하면 즉시 활성화합니다. 실제 활성화는 설치된 mise가 만든 zsh 훅을 사용하므로 레포 진입과 이탈 때 런타임 경로가 갱신됩니다.
+
+Windows Git Bash의 FarmStack에서는 일반 zsh에서 `pnpm install --frozen-lockfile`을 실행합니다. FarmStack의 pnpm 하위 프로세스에만 Windows 호환 실행기를 추가합니다. `node-gyp`는 선택된 Node의 npm 내장 버전을 실행하고 루트 설치 스크립트의 `pnpx husky`는 잠금 파일로 설치된 Husky를 사용합니다. OpenAPI 생성에 필요한 공식 Windows `jq.exe`는 체크섬을 확인한 뒤 `~/.local/share/dotfiles/farmstack/bin/`에 둡니다.
+
 Home Manager에서는 패키지를 관리합니다. 이미 쓰던 `.zshrc` 링크가 Home Manager 설정에 있으면 같은 레포 파일을 가리키게 합니다. Home Manager의 별도 zsh 초기화는 끕니다.
 
 ## 나머지 설정과 되돌리기

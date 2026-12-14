@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+node_path=$(node -p 'process.execPath')
+node_dir=$(dirname "$(cygpath -u "$node_path")")
+node_gyp="$node_dir/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js"
+test -r "$node_gyp"
+exec "$node_dir/node.exe" "$(cygpath -aw "$node_gyp")" "$@"
