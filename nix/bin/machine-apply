@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Bring this machine to the repo's declaration: pull, activate Home Manager
+# where Nix is set up (it installs the agent CLIs), otherwise run agents-sync,
+# then point the jevc runner at the managed agent paths.
+set -euo pipefail
+
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+pull=true
+case "${1:-}" in
+  --no-pull) pull=false ;;
+  '') ;;
+  *) printf 'Usage: machine-apply [--no-pull]\n' >&2; exit 2 ;;
+esac
+
+if "$pull"; then
+  git -C "$repo" pull --ff-only --quiet
+fi
+printf 'machine-apply: %s at %s\n' "$(uname -s)" "$(git -C "$repo" log --oneline -1)"
+
+machine_nix=${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/machine.nix
+profile=''
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64) profile=linux ;;
+  Darwin-arm64) profile=darwin ;;
+esac
+
+if [ -n "$profile" ] && [ -r "$machine_nix" ] && [ -r "$repo/nix/shell/nix-profile.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$repo/nix/shell/nix-profile.sh"
+fi
+if [ -n "$profile" ] && [ -r "$machine_nix" ] && command -v nix >/dev/null 2>&1; then
+  activation=$(nix build --impure --no-link --print-out-paths --no-write-lock-file \
+    "$repo/nix#homeConfigurations.$profile.activationPackage")
+  "$activation/activate"
+  bash "$repo/nix/bin/agents-sync" --align-runner
+else
+  bash "$repo/nix/bin/agents-sync" --align-runner
+fi

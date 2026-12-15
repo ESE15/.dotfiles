@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Move every machine to the newest Codex and Claude Code releases.
+
+1. Look up the newest official releases (or the versions given).
+2. Rewrite nix/agents.toml with each platform's URL and SHA-256.
+3. Commit and push that file (shown in the output).
+4. Apply it on every machine in the machines file over SSH.
+5. Run machines-doctor; its exit status is this command's.
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.request
+
+NIX_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+REPO = os.path.dirname(NIX_DIR)
+MANIFEST = os.path.join(NIX_DIR, "agents.toml")
+CODEX_REPO = "openai/codex"
+CLAUDE_BASE = "https://downloads.claude.ai/claude-code-releases"
+PLATFORMS = {
+    # key: (codex target, claude platform)
+    "darwin-arm64": ("aarch64-apple-darwin", "darwin-arm64"),
+    "linux-x64": ("x86_64-unknown-linux-musl", "linux-x64"),
+    "windows-x64": ("x86_64-pc-windows-msvc", "win32-x64"),
+}
+VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+
+def fetch(url, accept=None):
+    req = urllib.request.Request(url, headers={"User-Agent": "dotfiles-agents-update"})
+    if accept:
+        req.add_header("Accept", accept)
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return r.read().decode("utf-8")
+
+
+def latest_codex():
+    # The release page redirect needs no API token and has no API rate limit.
+    req = urllib.request.Request("https://github.com/%s/releases/latest" % CODEX_REPO,
+                                 headers={"User-Agent": "dotfiles-agents-update"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        tag = r.geturl().rstrip("/").rsplit("/", 1)[-1]
+    if not tag.startswith("rust-v"):
+        sys.exit("unexpected Codex release tag: %s" % tag)
+    return tag[len("rust-v"):]
+
+
+def codex_entries(version):
+    base = "https://github.com/%s/releases/download/rust-v%s" % (CODEX_REPO, version)
+    sums = {}
+    for line in fetch(base + "/codex-package_SHA256SUMS").splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            sums[parts[1]] = parts[0]
+    out = {}
+    for key, (target, _) in PLATFORMS.items():
+        asset = "codex-package-%s.tar.gz" % target
+        if asset not in sums:
+            sys.exit("Codex %s has no %s" % (version, asset))
+        out[key] = {"target": target, "url": "%s/%s" % (base, asset), "sha256": sums[asset]}
+    return out
+
+
+def latest_claude(channel):
+    version = fetch("%s/%s" % (CLAUDE_BASE, channel)).strip()
+    if not VERSION_RE.match(version):
+        sys.exit("unexpected Claude Code version text from the %s channel" % channel)
+    return version
+
+
+def claude_entries(version):
+    manifest = json.loads(fetch("%s/%s/manifest.json" % (CLAUDE_BASE, version)))
+    out = {}
+    for key, (_, platform) in PLATFORMS.items():
+        info = manifest.get("platforms", {}).get(platform)
+        if not info or not re.match(r"^[0-9a-f]{64}$", info.get("checksum", "")):
+            sys.exit("Claude Code %s has no checksum for %s" % (version, platform))
+        exe = ".exe" if platform.startswith("win32") else ""
+        out[key] = {"url": "%s/%s/%s/claude%s" % (CLAUDE_BASE, version, platform, exe),
+                    "sha256": info["checksum"]}
+    return out
+
+
+def render(codex_version, codex, claude_version, claude, claude_channel):
+    lines = [
+        "# Agent CLI releases every machine runs. Edit with nix/bin/agents-update.",
+        "# Home Manager (flake.nix) and nix/bin/agents-sync read this file; Git Bash",
+        "# machines run agents-sync directly. Keep one key = \"value\" per line.",
+        "",
+        "[codex]",
+        'version = "%s"' % codex_version,
+        'source = "github.com/%s releases (codex-package)"' % CODEX_REPO,
+    ]
+    for key in PLATFORMS:
+        e = codex[key]
+        lines += ["", "[codex.%s]" % key, 'target = "%s"' % e["target"],
+                  'url = "%s"' % e["url"], 'sha256 = "%s"' % e["sha256"]]
+    lines += ["", "[claude]", 'version = "%s"' % claude_version,
+              'source = "downloads.claude.ai native build, %s channel"' % claude_channel]
+    for key in PLATFORMS:
+        e = claude[key]
+        lines += ["", "[claude.%s]" % key, 'url = "%s"' % e["url"], 'sha256 = "%s"' % e["sha256"]]
+    return "\n".join(lines) + "\n"
+
+
+def git(*args, check=True):
+    print("+ git " + " ".join(args), flush=True)
+    return subprocess.run(["git", "-C", REPO] + list(args), check=check)
+
+
+APPLY_STUB = r"""set -e
+cd "$HOME/.dotfiles"
+git pull --ff-only --quiet
+exec bash "$HOME/.dotfiles/nix/bin/machine-apply" --no-pull
+"""
+
+
+def apply_all(machines):
+    failed = []
+    for name, command in machines:
+        print("\n== apply on %s" % name, flush=True)
+        r = subprocess.run(command, shell=True, input=APPLY_STUB, text=True)
+        if r.returncode != 0:
+            print("apply on %s failed (exit %d)" % (name, r.returncode), flush=True)
+            failed.append(name)
+    return failed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--codex", help="Codex version instead of the newest release")
+    parser.add_argument("--claude", help="Claude Code version instead of the channel's")
+    parser.add_argument("--claude-channel", default="latest", choices=["latest", "stable"])
+    parser.add_argument("--no-commit", action="store_true", help="only rewrite agents.toml")
+    parser.add_argument("--no-push", action="store_true", help="commit but do not push")
+    parser.add_argument("--no-apply", action="store_true", help="skip machines and doctor")
+    parser.add_argument("--only", default="", help="comma-separated machine names")
+    parser.add_argument("--machines-file", default=None)
+    args = parser.parse_args()
+
+    codex_version = args.codex or latest_codex()
+    claude_version = args.claude or latest_claude(args.claude_channel)
+    for label, v in (("codex", codex_version), ("claude", claude_version)):
+        if not VERSION_RE.match(v):
+            sys.exit("%s version must look like 1.2.3: %s" % (label, v))
+    print("codex %s, claude %s" % (codex_version, claude_version), flush=True)
+    text = render(codex_version, codex_entries(codex_version), claude_version,
+                  claude_entries(claude_version), args.claude_channel if not args.claude else "pinned")
+    old = open(MANIFEST, encoding="utf-8").read() if os.path.exists(MANIFEST) else ""
+    if text != old:
+        with open(MANIFEST, "w", encoding="utf-8") as f:
+            f.write(text)
+        print("updated %s" % os.path.relpath(MANIFEST, REPO), flush=True)
+        if not args.no_commit:
+            git("add", os.path.relpath(MANIFEST, REPO))
+            git("commit", "-m", "Pin Codex %s and Claude Code %s" % (codex_version, claude_version))
+            git("log", "--oneline", "-1")
+            if not args.no_push:
+                git("push", "origin", "HEAD:main")
+    else:
+        print("agents.toml already declares these versions", flush=True)
+    if args.no_apply:
+        return 0
+
+    mod_path = os.path.join(NIX_DIR, "bin", "machines-doctor")
+    loader = importlib.machinery.SourceFileLoader("machines_doctor", mod_path)
+    spec = importlib.util.spec_from_loader("machines_doctor", loader)
+    doctor = importlib.util.module_from_spec(spec)
+    loader.exec_module(doctor)
+    machines_path = args.machines_file or doctor.machines_file()
+    only = set(filter(None, args.only.split(",")))
+    failed = apply_all(doctor.read_machines(machines_path, only))
+    print("\n== machines-doctor", flush=True)
+    doctor_args = ["--machines-file", machines_path] + (["--only", args.only] if args.only else [])
+    rc = subprocess.run([sys.executable, mod_path] + doctor_args).returncode
+    if failed:
+        print("apply failed on: %s" % ", ".join(failed))
+        return 1
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

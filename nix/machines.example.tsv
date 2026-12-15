@@ -1,0 +1,10 @@
+# Copy to ${XDG_CONFIG_HOME:-~/.config}/dotfiles/machines.tsv (kept out of the repo).
+# NAME<TAB>COMMAND. COMMAND must read a bash script on stdin and run it on
+# that machine. Use SSH aliases from ~/.ssh/config; never commit host names.
+# "bash -s" alone runs on the machine where the command is started.
+this-machine	bash -s
+mac	ssh -o BatchMode=yes mac-alias bash -s
+linux	ssh -o BatchMode=yes linux-alias bash -s
+# Git Bash on Windows: an alias whose remote command is a Git Bash login shell
+# that reads stdin (for example RemoteCommand "C:/Program Files/Git/bin/bash.exe" -l -s).
+windows	ssh -o BatchMode=yes windows-gitbash-alias

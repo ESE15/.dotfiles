@@ -259,6 +259,10 @@ esac
 # pnpm end
 
 export PATH="$HOME/.local/bin:$PATH"
+# Windows Codex standalone keeps its visible bin in a junction (nix/bin/agents-sync).
+if [[ $dotfiles_os == git-bash && -d $HOME/AppData/Local/Programs/OpenAI/Codex/bin ]]; then
+  export PATH="$HOME/AppData/Local/Programs/OpenAI/Codex/bin:$PATH"
+fi
 
 saveclip() {
   local name=${1:-clip-$(date +%Y%m%d_%H%M%S).png}

@@ -43,6 +43,25 @@
           packages = [ pkgs.gh pkgs.jq pkgs.git pkgs.direnv pkgs.ripgrep mise ];
         };
 
+      # Agent CLIs: one declaration (agents.toml) shared with Git Bash machines.
+      agents = builtins.fromTOML (builtins.readFile ./agents.toml);
+      agentPlatforms = {
+        x86_64-linux = "linux-x64";
+        aarch64-darwin = "darwin-arm64";
+      };
+      agentSourcesFor = pkgs:
+        let key = agentPlatforms.${pkgs.stdenv.hostPlatform.system};
+        in {
+          codex = pkgs.fetchurl {
+            name = "codex-package-${agents.codex.version}-${key}.tar.gz";
+            inherit (agents.codex.${key}) url sha256;
+          };
+          claude = pkgs.fetchurl {
+            name = "claude-${agents.claude.version}-${key}";
+            inherit (agents.claude.${key}) url sha256;
+          };
+        };
+
       machine = let
         home = builtins.getEnv "HOME";
         xdgConfig = builtins.getEnv "XDG_CONFIG_HOME";
@@ -56,19 +75,28 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
           tools = toolsFor pkgs;
+          agentSources = agentSourcesFor pkgs;
+          syncPath = nixpkgs.lib.makeBinPath (with pkgs; [ coreutils gnutar gzip gawk gnused jq curl ]);
         in home-manager.lib.homeManagerConfiguration {
           inherit pkgs;
-          modules = [({ config, ... }: {
+          modules = [({ config, lib, ... }: {
             home = {
               inherit (machine) username homeDirectory;
               stateVersion = "26.11";
               packages = tools.packages;
               file.".local/share/dotfiles/bin".source = "${config.home.path}/bin";
+              # Installs the hash-pinned agent releases into their official
+              # versioned layouts and switches the links (see agents-sync).
+              activation.agentClis = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+                ( PATH="${syncPath}:$PATH"
+                  run ${pkgs.bash}/bin/bash ${./bin/agents-sync} --manifest ${./agents.toml} \
+                    --codex-archive ${agentSources.codex} --claude-binary ${agentSources.claude} )
+              '';
             };
           })];
         };
     in {
-      lib = { inherit mkHomeConfiguration; };
+      lib = { inherit mkHomeConfiguration agents; };
       homeConfigurations = {
         linux = mkHomeConfiguration { system = "x86_64-linux"; inherit machine; };
         darwin = mkHomeConfiguration { system = "aarch64-darwin"; inherit machine; };

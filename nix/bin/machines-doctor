@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Compare every machine against the versions this repo declares.
+
+Reads nix/agents.toml (Codex, Claude Code) and the flake's CLI tools, runs
+nix/bin/machine-probe on each machine listed in the local machines file and
+prints one table. Exit status 1 when anything differs or a machine is
+unreachable; that table is also the inventory of what each machine has.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+NIX_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+PROBE = os.path.join(NIX_DIR, "bin", "machine-probe")
+VERSION_RE = re.compile(r"(\d+\.\d+(?:\.\d+)?(?:[.-][0-9A-Za-z]+)*)")
+FLAKE_TOOLS = ["git", "gh", "jq", "direnv", "rg", "mise"]
+INVENTORY_TOOLS = ["node", "pnpm", "python3", "python", "java", "go", "zsh", "nix"]
+
+
+def config_dir():
+    return os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+
+
+def machines_file():
+    return os.path.join(config_dir(), "dotfiles", "machines.tsv")
+
+
+def read_machines(path, only):
+    """Lines: NAME<TAB>COMMAND. COMMAND reads a bash script on stdin."""
+    if not os.path.exists(path):
+        sys.exit(
+            "machines file not found: %s\nCopy nix/machines.example.tsv there and fill in the commands." % path
+        )
+    machines = []
+    with open(path, encoding="utf-8") as f:
+        for raw in f:
+            line = raw.rstrip("\n")
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            name, _, command = line.partition("\t")
+            if not command:
+                sys.exit("bad line in %s: %r (NAME<TAB>COMMAND)" % (path, line))
+            if only and name not in only:
+                continue
+            machines.append((name.strip(), command.strip()))
+    return machines
+
+
+def parse_agents_toml(path):
+    """Minimal reader for the constrained agents.toml (tables + string keys)."""
+    data, section = {}, None
+    with open(path, encoding="utf-8") as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            m = re.match(r"^\[([A-Za-z0-9_.-]+)\]$", line)
+            if m:
+                section = data
+                for part in m.group(1).split("."):
+                    section = section.setdefault(part, {})
+                continue
+            m = re.match(r'^([A-Za-z0-9_-]+)\s*=\s*"([^"]*)"', line)
+            if m and section is not None:
+                section[m.group(1)] = m.group(2)
+    return data
+
+
+def version_of(text):
+    if not text:
+        return ""
+    m = VERSION_RE.search(text)
+    return m.group(1) if m else ""
+
+
+def expected_flake_tools():
+    """Versions the flake pins, per Home Manager profile, when Nix is here."""
+    out = {}
+    nix = shutil.which("nix")
+    if not nix and os.path.exists("/nix/var/nix/profiles/default/bin/nix"):
+        nix = "/nix/var/nix/profiles/default/bin/nix"
+    mise = ""
+    with open(os.path.join(NIX_DIR, "flake.nix"), encoding="utf-8") as f:
+        m = re.search(r"mise-v(\d+\.\d+\.\d+)", f.read())
+        mise = m.group(1) if m else ""
+    for profile in ("linux", "darwin"):
+        versions = {"mise": mise}
+        if nix:
+            expr = "p: { git = p.git.version; gh = p.gh.version; jq = p.jq.version; direnv = p.direnv.version; rg = p.ripgrep.version; }"
+            try:
+                r = subprocess.run(
+                    [nix, "eval", "--impure", "--json", "--no-write-lock-file",
+                     "%s#homeConfigurations.%s.pkgs" % (NIX_DIR, profile), "--apply", expr],
+                    capture_output=True, text=True, timeout=300,
+                )
+                if r.returncode == 0:
+                    versions.update(json.loads(r.stdout))
+            except (OSError, subprocess.TimeoutExpired, ValueError):
+                pass
+        out[profile] = versions
+    return out
+
+
+def probe(machine):
+    name, command = machine
+    with open(PROBE, encoding="utf-8") as f:
+        script = f.read()
+    try:
+        r = subprocess.run(
+            command, shell=True, input=script, capture_output=True, text=True, timeout=240,
+        )
+    except subprocess.TimeoutExpired:
+        return name, None, "timed out"
+    records = {}
+    for line in r.stdout.splitlines():
+        key, sep, value = line.partition("\t")
+        if not sep:
+            continue
+        records.setdefault(key.strip(), []).append(value.rstrip("\r"))
+    if "probe.done" not in records:
+        err = (r.stderr or r.stdout).strip().splitlines()
+        return name, None, (err[-1] if err else "exit %d" % r.returncode)[:200]
+    return name, records, None
+
+
+def one(records, key):
+    values = records.get(key) or [""]
+    return values[0]
+
+
+def check_machine(name, rec, declared, flake):
+    """Returns (rows, failures, notes) for one machine."""
+    rows, failures, notes = {}, [], []
+    platform = one(rec, "platform")
+    for agent in ("codex", "claude"):
+        want = declared.get(agent, {}).get("version", "")
+        managed = version_of(one(rec, agent + ".managed.version"))
+        shell = version_of(one(rec, "tool.%s.version" % agent))
+        shell_path = one(rec, "tool.%s.path" % agent)
+        rows[agent + " managed"] = (managed or "missing", managed == want)
+        rows[agent + " shell"] = (shell or "missing", shell == want)
+        managed_path = one(rec, agent + ".managed.path")
+        if shell and shell_path not in (managed_path, re.sub(r"\.exe$", "", managed_path)):
+            notes.append("%s %s in zsh comes from %s, not the managed path" % (name, agent, shell_path))
+        if one(rec, "runner.config") == "present":
+            note = one(rec, agent + ".runner.note")
+            rv = version_of(one(rec, agent + ".runner.version"))
+            ok = rv == want
+            label = rv or "missing"
+            pending_bin = one(rec, agent + ".runner.pending.bin")
+            if pending_bin:
+                pv = version_of(one(rec, agent + ".runner.pending.version"))
+                label += " (now %s until restart)" % (pv or "missing")
+                ok = ok and pv == want
+            if note:
+                label += " [%s]" % note
+                ok = True if not rv else ok
+            rows[agent + " runner"] = (label, ok)
+        else:
+            rows[agent + " runner"] = ("-", True)
+        if agent == "codex":
+            off = one(rec, "codex.autoupdate.marker") == "absent" and one(rec, "codex.autoupdate.check") == "off"
+            rows["codex autoupdate"] = ("off" if off else "ON", off)
+        else:
+            off = one(rec, "claude.autoupdate.env") == "1"
+            rows["claude autoupdate"] = ("off" if off else "ON", off)
+        for legacy in rec.get(agent + ".legacy", []):
+            notes.append("%s keeps a %s copy outside the managed layout: %s" % (name, agent, legacy))
+    profile = {"linux-x64": "linux", "darwin-arm64": "darwin"}.get(platform)
+    for tool in FLAKE_TOOLS:
+        have = version_of(one(rec, "tool.%s.version" % tool))
+        if profile:
+            want = flake.get(profile, {}).get(tool, "")
+            ok = (not want) or have == want
+            path = one(rec, "tool.%s.path" % tool)
+            from_profile = "/.local/share/dotfiles/bin/" in path or "/nix/store/" in path
+            if have and not from_profile:
+                ok = False
+                notes.append("%s %s in zsh is %s, not the Home Manager profile" % (name, tool, path))
+            rows[tool] = (have or "missing", ok)
+        else:
+            rows[tool] = ((have or "-") + " (not declared)", True)
+    for tool in INVENTORY_TOOLS:
+        have = version_of(one(rec, "tool.%s.version" % tool))
+        if have:
+            rows[tool] = (have, True)
+    for key, value in rows.items():
+        if not value[1]:
+            failures.append("%s: %s = %s" % (name, key, value[0]))
+    return rows, failures, notes
+
+
+ROW_ORDER = [
+    "codex managed", "codex shell", "codex runner", "codex autoupdate",
+    "claude managed", "claude shell", "claude runner", "claude autoupdate",
+] + FLAKE_TOOLS + INVENTORY_TOOLS
+
+
+def render(machines, results, declared, flake, use_markdown):
+    names = [m[0] for m in machines]
+    expected = {
+        "codex managed": declared.get("codex", {}).get("version", ""),
+        "claude managed": declared.get("claude", {}).get("version", ""),
+    }
+    for tool in FLAKE_TOOLS:
+        versions = sorted({flake.get(p, {}).get(tool, "") for p in ("linux", "darwin")} - {""})
+        expected[tool] = "/".join(versions)
+    header = ["item", "declared"] + names
+    table = []
+    for row in ROW_ORDER:
+        cells = []
+        present = False
+        for name in names:
+            rows = results.get(name, {}).get("rows")
+            if rows is None:
+                cells.append("unreachable")
+                continue
+            if row in rows:
+                present = True
+                text, ok = rows[row]
+                cells.append(("ok " if ok else "XX ") + text)
+            else:
+                cells.append("-")
+        if present:
+            table.append([row, expected.get(row, "")] + cells)
+    if use_markdown:
+        lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+        lines += ["| " + " | ".join(r) + " |" for r in table]
+        return "\n".join(lines)
+    widths = [max(len(str(r[i])) for r in [header] + table) for i in range(len(header))]
+    fmt = "  ".join("{:<%d}" % w for w in widths)
+    return "\n".join([fmt.format(*header), fmt.format(*["-" * w for w in widths])] + [fmt.format(*r) for r in table])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--machines-file", default=machines_file())
+    parser.add_argument("--only", default="", help="comma-separated machine names")
+    parser.add_argument("--markdown", action="store_true", help="print the table as Markdown")
+    parser.add_argument("--json", metavar="FILE", help="also write raw probe records to FILE")
+    args = parser.parse_args()
+
+    declared = parse_agents_toml(os.path.join(NIX_DIR, "agents.toml"))
+    machines = read_machines(args.machines_file, set(filter(None, args.only.split(","))))
+    if not machines:
+        sys.exit("no machines selected")
+    with ThreadPoolExecutor(max_workers=len(machines) + 1) as pool:
+        flake_future = pool.submit(expected_flake_tools)
+        probed = list(pool.map(probe, machines))
+        flake = flake_future.result()
+
+    results, failures, notes = {}, [], []
+    for name, rec, err in probed:
+        if rec is None:
+            results[name] = {"error": err}
+            failures.append("%s: unreachable (%s)" % (name, err))
+            continue
+        rows, fails, extra = check_machine(name, rec, declared, flake)
+        results[name] = {"rows": rows, "records": rec}
+        failures += fails
+        notes += extra
+
+    print("declared: codex %s, claude %s (nix/agents.toml)" % (
+        declared.get("codex", {}).get("version", "?"), declared.get("claude", {}).get("version", "?")))
+    print(render(machines, results, declared, flake, args.markdown))
+    for name, rec, _ in probed:
+        if rec:
+            for agent in ("codex", "claude"):
+                running = rec.get(agent + ".running", [])
+                if running:
+                    notes.append("%s running %s: %s" % (name, agent, "; ".join(running)))
+    seen = set()
+    if notes:
+        print("\nnotes:")
+        for n in notes:
+            if n not in seen:
+                seen.add(n)
+                print("  - " + n)
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as f:
+            json.dump({"declared": declared, "flake": flake, "results": results}, f, indent=2, ensure_ascii=False)
+    if failures:
+        print("\nMISMATCH (%d):" % len(failures))
+        for item in failures:
+            print("  - " + item)
+        return 1
+    print("\nall machines match the declaration")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

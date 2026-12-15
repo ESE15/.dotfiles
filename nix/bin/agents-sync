@@ -1,0 +1,384 @@
+#!/usr/bin/env bash
+# Install the Codex and Claude Code releases declared in nix/agents.toml.
+# Works with macOS bash 3.2, Linux bash and Git Bash. Login data is never read.
+set -euo pipefail
+umask 022
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+manifest="$script_dir/../agents.toml"
+codex_archive=''
+claude_binary=''
+only=''
+align_runner=false
+
+usage() {
+  cat <<'USAGE'
+Usage: agents-sync [--manifest FILE] [--only codex|claude] [--align-runner]
+                   [--codex-archive FILE] [--claude-binary FILE]
+
+Installs the declared official releases into versioned directories and then
+switches the visible links, so running processes keep their files.
+  --codex-archive / --claude-binary  use an already downloaded file (Nix store)
+  --align-runner                     point the jevc runner's agent bins at the
+                                     managed paths (backup kept next to it)
+USAGE
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --manifest) manifest=$2; shift 2 ;;
+    --codex-archive) codex_archive=$2; shift 2 ;;
+    --claude-binary) claude_binary=$2; shift 2 ;;
+    --only) only=$2; shift 2 ;;
+    --align-runner) align_runner=true; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+
+say() { printf 'agents-sync: %s\n' "$*"; }
+die() { printf 'agents-sync: %s\n' "$*" >&2; exit 1; }
+
+[ -r "$manifest" ] || die "manifest not found: $manifest"
+
+# Reads `key = "value"` from one [section] of the constrained agents.toml.
+toml_get() {
+  awk -v want="[$1]" -v key="$2" '
+    /^[[:space:]]*\[/ { section = $0; gsub(/[[:space:]]/, "", section); next }
+    section == want {
+      line = $0
+      if (match(line, "^[[:space:]]*" key "[[:space:]]*=[[:space:]]*\"")) {
+        value = substr(line, RLENGTH + 1)
+        sub(/".*$/, "", value)
+        print value
+        exit
+      }
+    }' "$manifest"
+}
+
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) platform=darwin-arm64; os=darwin ;;
+  Linux-x86_64) platform=linux-x64; os=linux ;;
+  MINGW*-x86_64|MSYS*-x86_64) platform=windows-x64; os=windows ;;
+  *) die "unsupported platform: $(uname -s) $(uname -m)" ;;
+esac
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+download() {
+  # -q ignores a personal curlrc so the file holds only the response body.
+  curl -q -fL --retry 3 --connect-timeout 20 --silent --show-error -o "$2" "$1"
+}
+
+verify() {
+  local file=$1 expected=$2 actual
+  actual=$(sha256_of "$file")
+  [ "$actual" = "$expected" ] || die "sha256 mismatch for ${file##*/} (expected $expected)"
+}
+
+version_of() {
+  "$1" --version 2>/dev/null | sed -n 's/^[^0-9]*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9A-Za-z.+-]*\).*/\1/p' | head -n 1
+}
+
+winpath() { cygpath -w "$1"; }
+
+# Replaces a symlink in one rename so readers never see it missing.
+swap_link() {
+  local link=$1 target=$2 tmp
+  if [ -L "$link" ] && [ "$(readlink "$link")" = "$target" ]; then
+    return 0
+  fi
+  mkdir -p "$(dirname "$link")"
+  if [ -e "$link" ] && [ ! -L "$link" ]; then
+    mv -f "$link" "$link.agents-backup.$(date -u +%Y%m%dT%H%M%SZ)"
+  fi
+  tmp="$(dirname "$link")/.$(basename "$link").agents.$$"
+  rm -f "$tmp"
+  ln -s "$target" "$tmp"
+  mv -Tf "$tmp" "$link" 2>/dev/null || mv -hf "$tmp" "$link" 2>/dev/null || {
+    rm -f "$link"
+    mv -f "$tmp" "$link"
+  }
+}
+
+# Windows junctions: rmdir removes only the junction, never its target.
+set_junction() {
+  local link=$1 target=$2 current=''
+  if [ -e "$link" ]; then
+    current=$(cd -P "$link" 2>/dev/null && pwd) || current=''
+    if [ "$current" = "$(cd -P "$target" && pwd)" ]; then
+      return 0
+    fi
+    MSYS2_ARG_CONV_EXCL='*' cmd.exe /d /c rmdir "$(winpath "$link")" >/dev/null
+  fi
+  mkdir -p "$(dirname "$link")"
+  MSYS2_ARG_CONV_EXCL='*' cmd.exe /d /c mklink /J "$(winpath "$link")" "$(winpath "$target")" >/dev/null
+}
+
+tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/agents-sync.XXXXXXXX")
+trap 'rm -rf "$tmp_dir"' EXIT
+
+json_tool() {
+  # Prints a usable JSON editor: python3, python or jq (Windows store aliases fail).
+  local candidate
+  for candidate in python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import json' >/dev/null 2>&1; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  if command -v jq >/dev/null 2>&1 && jq -n 1 >/dev/null 2>&1; then
+    printf 'jq\n'
+    return 0
+  fi
+  return 1
+}
+
+# --- Codex: official standalone layout under CODEX_HOME/packages/standalone ---
+sync_codex() {
+  local version target url sha codex_home root releases release_name release_dir exe=''
+  version=$(toml_get codex version)
+  target=$(toml_get "codex.$platform" target)
+  url=$(toml_get "codex.$platform" url)
+  sha=$(toml_get "codex.$platform" sha256)
+  [ -n "$version" ] && [ -n "$target" ] && [ -n "$url" ] && [ -n "$sha" ] ||
+    die "agents.toml lacks codex.$platform"
+  [ "$os" = windows ] && exe=.exe
+  codex_home=${CODEX_HOME:-$HOME/.codex}
+  root=$codex_home/packages/standalone
+  releases=$root/releases
+  release_name=$version-$target
+  release_dir=$releases/$release_name
+
+  if [ -x "$release_dir/bin/codex$exe" ] && [ -f "$release_dir/codex-package.json" ] &&
+    [ "$(version_of "$release_dir/bin/codex$exe")" = "$version" ]; then
+    say "codex $version already present"
+  else
+    local archive=$codex_archive stage
+    if [ -z "$archive" ]; then
+      archive=$tmp_dir/codex.tar.gz
+      say "downloading codex $version ($platform)"
+      download "$url" "$archive"
+    fi
+    verify "$archive" "$sha"
+    mkdir -p "$releases"
+    stage=$releases/.staging.$release_name.$$
+    rm -rf "$stage"
+    mkdir -p "$stage"
+    tar -xzf "$archive" -C "$stage"
+    if [ "$os" != windows ]; then
+      chmod 0755 "$stage/bin/codex" "$stage/bin/codex-code-mode-host" "$stage/codex-path/rg"
+      [ -f "$stage/codex-resources/bwrap" ] && chmod 0755 "$stage/codex-resources/bwrap"
+      [ -f "$stage/bin/codex-exec-server" ] && chmod 0755 "$stage/bin/codex-exec-server"
+      ln -sf bin/codex "$stage/codex"
+    fi
+    [ "$(version_of "$stage/bin/codex$exe")" = "$version" ] || die "staged codex does not report $version"
+    if [ -e "$release_dir" ]; then
+      rm -rf "$release_dir"
+    fi
+    mv "$stage" "$release_dir"
+    say "installed codex $version into $release_dir"
+  fi
+
+  local previous selected
+  previous=$(cd -P "$root/current" 2>/dev/null && pwd) || previous=''
+  selected=$(cd -P "$release_dir" && pwd)
+  if [ "$os" = windows ]; then
+    set_junction "$root/current" "$release_dir"
+    set_junction "$HOME/AppData/Local/Programs/OpenAI/Codex/bin" "$root/current/bin"
+  else
+    if [ "$previous" != "$selected" ]; then
+      swap_link "$root/current" "$release_dir"
+      # Same record the official installer keeps, so its pruning stays safe.
+      local selection_id
+      selection_id=$(LC_ALL=C stat -c '%d %i %.9Z' "$root/current" 2>/dev/null ||
+        LC_ALL=C stat -f '%d %i %Fc' "$root/current")
+      printf '%s\n%s\n%s\n' "$release_name" "${previous##*/}" "$selection_id" > "$root/selection-history.tmp.$$"
+      mv -f "$root/selection-history.tmp.$$" "$root/selection-history"
+    fi
+    swap_link "$HOME/.local/bin/codex" "$root/current/bin/codex"
+    if [ "$os" = darwin ]; then
+      swap_link "$HOME/.local/bin/codex-code-mode-host" "$root/current/bin/codex-code-mode-host"
+    fi
+  fi
+  # A pinned install has no auto-update marker; the scheduled updater then stops.
+  rm -f "$root/auto-update-version"
+  codex_disable_update_check "$codex_home/config.toml"
+  say "codex $version selected"
+}
+
+codex_disable_update_check() {
+  local config=$1 tmp
+  mkdir -p "$(dirname "$config")"
+  [ -e "$config" ] || : > "$config"
+  if awk '/^[[:space:]]*\[/ { exit 1 } /^[[:space:]]*check_for_update_on_startup[[:space:]]*=[[:space:]]*false([[:space:]]|#|$)/ { found = 1 } END { exit found ? 0 : 1 }' "$config"; then
+    return 0
+  fi
+  tmp=$config.agents.$$
+  # Top-level keys must precede the first table, so the key goes first.
+  awk 'BEGIN { print "check_for_update_on_startup = false" }
+       /^[[:space:]]*\[/ { table = 1 }
+       !table && /^[[:space:]]*check_for_update_on_startup[[:space:]]*=/ { next }
+       { print }' "$config" > "$tmp"
+  cat "$tmp" > "$config"
+  rm -f "$tmp"
+  say "codex update check on startup disabled"
+}
+
+# --- Claude Code: native layout ~/.local/share/claude/versions/<version> ---
+sync_claude() {
+  local version url sha vdir dest
+  version=$(toml_get claude version)
+  url=$(toml_get "claude.$platform" url)
+  sha=$(toml_get "claude.$platform" sha256)
+  [ -n "$version" ] && [ -n "$url" ] && [ -n "$sha" ] || die "agents.toml lacks claude.$platform"
+  vdir=$HOME/.local/share/claude/versions
+  dest=$vdir/$version
+  mkdir -p "$vdir" "$HOME/.local/bin"
+  if [ -f "$dest" ] && [ "$(sha256_of "$dest")" = "$sha" ]; then
+    say "claude $version already present"
+  else
+    local staged=$vdir/.$version.agents.$$
+    if [ -n "$claude_binary" ]; then
+      cp "$claude_binary" "$staged"
+    else
+      say "downloading claude $version ($platform)"
+      download "$url" "$staged"
+    fi
+    verify "$staged" "$sha"
+    chmod 0755 "$staged"
+    mv -f "$staged" "$dest"
+    say "installed claude $version into $dest"
+  fi
+
+  if [ "$os" = windows ]; then
+    local visible=$HOME/.local/bin/claude.exe
+    if [ ! -f "$visible" ] || [ "$(sha256_of "$visible")" != "$sha" ]; then
+      cp "$dest" "$visible.agents.$$"
+      # Windows allows renaming a running executable, not replacing it.
+      [ -e "$visible" ] && mv -f "$visible" "$visible.old.$(date +%s)"
+      mv -f "$visible.agents.$$" "$visible"
+    fi
+  else
+    swap_link "$HOME/.local/bin/claude" "$dest"
+  fi
+  claude_disable_autoupdater "$HOME/.claude/settings.json"
+  say "claude $version selected"
+}
+
+claude_disable_autoupdater() {
+  local settings=$1 tool
+  mkdir -p "$(dirname "$settings")"
+  tool=$(json_tool) || die "python or jq is required to edit $settings"
+  if [ "$tool" = jq ]; then
+    if [ -s "$settings" ] && jq -e '.env.DISABLE_AUTOUPDATER == "1"' "$settings" >/dev/null; then
+      return 0
+    fi
+    if [ -s "$settings" ]; then
+      jq '.env = ((.env // {}) + {DISABLE_AUTOUPDATER: "1"})' "$settings" > "$settings.agents.$$"
+    else
+      printf '{\n  "env": {\n    "DISABLE_AUTOUPDATER": "1"\n  }\n}\n' > "$settings.agents.$$"
+    fi
+  else
+    local rc=0
+    "$tool" - "$settings" "$settings.agents.$$" <<'PY' || rc=$?
+import json, os, sys
+src, dst = sys.argv[1], sys.argv[2]
+data = {}
+if os.path.exists(src) and os.path.getsize(src) > 0:
+    with open(src, encoding="utf-8") as f:
+        data = json.load(f)
+env = data.setdefault("env", {})
+if env.get("DISABLE_AUTOUPDATER") == "1":
+    sys.exit(3)
+env["DISABLE_AUTOUPDATER"] = "1"
+with open(dst, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2, ensure_ascii=False)
+    f.write("\n")
+PY
+    [ "$rc" -eq 3 ] && return 0
+    [ "$rc" -eq 0 ] || die "could not update $settings"
+  fi
+  if [ -e "$settings" ]; then
+    cat "$settings.agents.$$" > "$settings"
+    rm -f "$settings.agents.$$"
+  else
+    mv -f "$settings.agents.$$" "$settings"
+  fi
+  say "claude auto-updater disabled in settings env"
+}
+
+# --- jevc runner: point agent bins at the managed paths ---
+align_runner_config() {
+  local config tool codex_bin claude_bin
+  if [ "$os" = windows ]; then
+    config=$HOME/AppData/Local/jevc-runner/runner.json
+    codex_bin=$(winpath "$HOME/AppData/Local/Programs/OpenAI/Codex/bin/codex.exe")
+    claude_bin=$(winpath "$HOME/.local/bin/claude.exe")
+  else
+    config=$HOME/.jevc-runner/runner.json
+    codex_bin=$HOME/.local/bin/codex
+    claude_bin=$HOME/.local/bin/claude
+  fi
+  if [ ! -f "$config" ]; then
+    say "no jevc runner config on this machine"
+    return 0
+  fi
+  tool=$(json_tool) || die "python or jq is required to edit the runner config"
+  local backup
+  backup=$config.before-agents-$(date -u +%Y%m%dT%H%M%SZ)
+  if [ "$tool" = jq ]; then
+    if jq -e --arg c "$codex_bin" --arg l "$claude_bin" \
+      '.agents.codex.bin == $c and .agents.claude.bin == $l' "$config" >/dev/null; then
+      say "runner config already uses the managed agent paths"
+      return 0
+    fi
+    jq --arg c "$codex_bin" --arg l "$claude_bin" \
+      '.agents.codex.bin = $c | .agents.claude.bin = $l' "$config" > "$config.agents.$$"
+  else
+    local rc=0
+    "$tool" - "$config" "$config.agents.$$" "$codex_bin" "$claude_bin" <<'PY' || rc=$?
+import json, sys
+src, dst, codex, claude = sys.argv[1:5]
+with open(src, encoding="utf-8") as f:
+    data = json.load(f)
+agents = data.setdefault("agents", {})
+want = {"codex": codex, "claude": claude}
+if all((agents.get(k) or {}).get("bin") == v for k, v in want.items()):
+    sys.exit(3)
+for k, v in want.items():
+    entry = agents.get(k) or {}
+    entry["bin"] = v
+    agents[k] = entry
+with open(dst, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2, ensure_ascii=False)
+    f.write("\n")
+PY
+    if [ "$rc" -eq 3 ]; then
+      say "runner config already uses the managed agent paths"
+      return 0
+    fi
+    [ "$rc" -eq 0 ] || die "could not update the runner config"
+  fi
+  cp -p "$config" "$backup"
+  touch "$backup" # its time marks the change the running runner has not read
+  cat "$config.agents.$$" > "$config"
+  rm -f "$config.agents.$$"
+  say "runner config now names the managed agent paths (backup ${backup##*/}); the runner reads it at its next start"
+}
+
+case "$only" in
+  '') sync_codex; sync_claude ;;
+  codex) sync_codex ;;
+  claude) sync_claude ;;
+  *) die "--only takes codex or claude" ;;
+esac
+if "$align_runner"; then
+  align_runner_config
+fi
