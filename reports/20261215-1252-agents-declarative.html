@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>에이전트 CLI 선언형 관리: Codex·Claude Code 버전 고정과 네 머신 점검</title>
+<style>
+:root { --fg:#1d232b; --muted:#5b6673; --line:#d9dee4; --ok:#e6f4ea; --okfg:#1e6b35; --bad:#fde8e8; --badfg:#9b1c1c; --na:#f3f4f6; --accent:#2f5d8a; }
+* { box-sizing: border-box; }
+body { margin:0; font:15px/1.6 -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", "Segoe UI", sans-serif; color:var(--fg); background:#fafbfc; }
+main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 64px; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+h2 { font-size: 18px; margin: 32px 0 10px; padding-bottom: 4px; border-bottom: 2px solid var(--line); }
+h3 { font-size: 15px; margin: 18px 0 6px; }
+.meta { color: var(--muted); font-size: 13px; }
+.box { background:#fff; border:1px solid var(--line); border-radius:8px; padding:12px 16px; margin:10px 0; }
+.must { border-left: 4px solid #c27c0e; }
+.status { border-left: 4px solid var(--accent); }
+table { border-collapse: collapse; width: 100%; background:#fff; font-size: 13px; margin: 8px 0; }
+th, td { border: 1px solid var(--line); padding: 5px 7px; text-align: left; vertical-align: top; }
+thead th { background: #eef2f6; }
+td.ok { background: var(--ok); color: var(--okfg); }
+td.bad { background: var(--bad); color: var(--badfg); font-weight: 600; }
+td.na { background: var(--na); color: var(--muted); }
+.scroll { overflow-x: auto; }
+code { background:#eef1f4; padding: 1px 4px; border-radius: 4px; font-size: 12.5px; }
+pre { background:#1f2630; color:#e6edf3; padding: 10px 12px; border-radius: 6px; overflow-x: auto; font-size: 12.5px; }
+ul { margin: 6px 0; padding-left: 20px; }
+.flow { display:flex; flex-wrap:wrap; gap:8px; align-items:stretch; margin: 10px 0; }
+.flow .step { flex: 1 1 170px; background:#fff; border:1px solid var(--line); border-radius:8px; padding:8px 10px; font-size:13px; }
+.flow .step b { display:block; color: var(--accent); margin-bottom: 2px; }
+.arrow { align-self:center; color: var(--muted); font-size: 18px; }
+.legend span { display:inline-block; padding: 1px 6px; border-radius: 4px; margin-right: 6px; font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+<h1>에이전트 CLI 선언형 관리</h1>
+<div class="meta">Codex·Claude Code 버전을 .dotfiles에서 고정하고 네 머신(worker, hnna, hub Mac, 집컴)을 일괄 적용·점검 · 2026-12-15 KST</div>
+
+<div class="box must">
+<h3>꼭 확인할 변경</h3>
+<ul>
+<li><b>환경변수</b>: <code>DISABLE_AUTOUPDATER=1</code>을 네 머신 <code>~/.claude/settings.json</code>의 <code>env</code>에 추가했다. Claude Code 자동 업데이트를 끈다. 기본값은 없고, 운영 서버에 넣을 값이 아니다.
+  <ul><li>운영 반영 시 할 일: 없음. 머신마다 <code>agents-sync</code>가 넣는다.</li><li>안 하면: Claude Code가 스스로 올라가 선언과 어긋난다. doctor가 <code>claude autoupdate ON</code>으로 잡는다.</li></ul></li>
+<li><b>외부 다운로드 출처</b>: GitHub openai/codex 릴리스(<code>codex-package-*.tar.gz</code>)와 <code>downloads.claude.ai</code>의 네이티브 빌드. 모두 sha256을 고정해 검증한다. 요금 영향은 없다.
+  <ul><li>운영 반영 시 할 일: 없음.</li><li>안 하면: 해당 없음.</li></ul></li>
+<li><b>에이전트 CLI 버전</b>: 네 머신 모두 Codex <b>0.177.4</b>, Claude Code <b>2.1.347</b>로 올렸다(전: Codex 0.174.0~0.177.4, Claude 2.1.308~2.1.341). 모델·공급자 설정은 바꾸지 않았다.</li>
+<li><b>설정</b>
+  <ul>
+  <li>Codex <code>~/.codex/config.toml</code>의 최상위에 <code>check_for_update_on_startup = false</code>를 두었다.</li>
+  <li>Codex standalone의 <code>auto-update-version</code> 표식을 지웠다.</li>
+  <li>jevc 러너 <code>runner.json</code>의 <code>agents.codex.bin</code>·<code>agents.claude.bin</code>을 관리 경로로 바꿨다(worker, hnna, 집컴). 이전 설정은 <code>runner.json.before-agents-*</code>로 남겼다.
+    <ul><li>할 일: 없음. 러너가 다음에 다시 시작할 때 읽는다.</li><li>안 하면: 재시작 전까지 러너는 이전 경로를 쓴다. doctor가 <code>(now X 재시작 전)</code>으로 보여 준다.</li></ul></li>
+  </ul></li>
+<li><b>인프라·배포</b>: Home Manager 활성화에 <code>agentClis</code> 단계를 새로 넣었다. 활성화 때마다 선언 버전으로 맞춘다. 새 크론이나 데몬은 없다.</li>
+<li><b>머신 정리</b>
+  <ul>
+  <li>hnna: Homebrew cask <code>claude-code</code> 2.1.332를 지웠다. 러너가 쓰던 <code>/opt/homebrew/bin/claude</code>는 관리 경로를 가리키는 호환 링크로 남겼다.</li>
+  <li>집컴: npm <code>@anthropic-ai/claude-code</code>를 2.1.347로 올렸다. 지금 러너가 쓰는 경로라서 재시작 전까지 같은 버전을 쓰게 하려는 임시 조치다.</li>
+  </ul></li>
+<li><b>의존성</b>: 새 패키지는 없다. flake는 기존 nixpkgs의 coreutils, gnutar, gzip, gawk, gnused, jq, curl만 활성화 PATH에 쓴다.</li>
+</ul>
+</div>
+
+<div class="box status">
+<h3>결과</h3>
+<ul>
+<li>doctor 결과: Codex·Claude Code 32칸 중 31칸이 일치한다. 네 머신 모두 관리 경로, 로그인 zsh, 자동 업데이트 꺼짐이 맞다.</li>
+<li>불일치 1칸: 집컴 Codex 러너. 러너 설정은 관리 경로 0.177.4를 가리킨다. 다만 실행 중인 러너는 재시작 전까지 npm 0.174.0을 쓴다. 그 npm 사본은 지금 다른 jevc 작업이 실행 중이라 바꾸지 않았다.</li>
+<li>doctor의 <code>datadog keys</code> 4칸 불일치는 같은 시간에 머지된 다른 작업(Datadog 읽기 전용 접근)의 점검 항목이다. 이 작업 범위 밖이다.</li>
+<li>커밋(main): <code>7684a98</code> 선언·doctor·update, <code>76c0a46</code> 사본 정리·README</li>
+</ul>
+</div>
+
+<h2>선언 구조</h2>
+<div class="flow">
+  <div class="step"><b>nix/agents.toml</b>버전 + 플랫폼별 공식 URL + sha256<br>(darwin-arm64, linux-x64, windows-x64)</div>
+  <div class="arrow">→</div>
+  <div class="step"><b>Nix 머신</b>flake가 <code>fromTOML</code> → <code>fetchurl</code>(해시 고정) → Home Manager 활성화가 <code>agents-sync</code> 실행</div>
+  <div class="arrow">→</div>
+  <div class="step"><b>공식 배치 구조</b>버전별 디렉터리에 설치 후 링크만 교체<br>실행 중 프로세스는 기존 파일 유지</div>
+</div>
+<div class="flow">
+  <div class="step"><b>Git Bash 머신</b><code>agents-sync</code>가 같은 파일을 읽어 직접 다운로드·검증</div>
+  <div class="arrow">→</div>
+  <div class="step"><b>machine-apply</b>pull → 활성화 또는 agents-sync → 러너 경로 정렬 → 재시작 뒤 옛 사본 정리</div>
+  <div class="arrow">→</div>
+  <div class="step"><b>machines-doctor</b>네 머신에 SSH로 점검 스크립트를 보내 선언과 비교, 불일치면 종료 코드 1</div>
+</div>
+
+<table>
+<thead><tr><th>도구</th><th>버전별 위치</th><th>보이는 경로</th><th>자동 업데이트 차단</th></tr></thead>
+<tbody>
+<tr><td>Codex</td><td><code>~/.codex/packages/standalone/releases/&lt;버전&gt;-&lt;target&gt;</code> + <code>current</code> 링크</td><td><code>~/.local/bin/codex</code><br>Windows: <code>%LOCALAPPDATA%\Programs\OpenAI\Codex\bin</code> 연결 지점(junction)</td><td><code>auto-update-version</code> 표식 삭제 + <code>check_for_update_on_startup = false</code></td></tr>
+<tr><td>Claude Code</td><td><code>~/.local/share/claude/versions/&lt;버전&gt;</code></td><td><code>~/.local/bin/claude</code><br>Windows: <code>claude.exe</code> 복사본(실행 중이면 이름만 바꾸고 교체)</td><td><code>settings.json</code> env <code>DISABLE_AUTOUPDATER=1</code></td></tr>
+</tbody>
+</table>
+
+<h3>자동 업데이트 차단 근거</h3>
+<ul>
+<li><b>Codex</b>: 공식 <code>install.sh</code>·<code>install.ps1</code>(rust-v0.177.4 릴리스 첨부)을 근거로 삼았다.
+  <ul>
+  <li>버전을 지정해 설치하면(<code>CODEX_RELEASE≠latest</code>) <code>auto-update-version</code>을 지운다.</li>
+  <li>예약 업데이트(<code>CODEX_INSTALL_IF_LATEST=1</code>)는 이 표식이 현재 선택과 같을 때만 진행한다. 설치기 주석: "Scheduled updates still require the selected release to follow the latest channel".</li>
+  <li><code>check_for_update_on_startup</code>은 시작할 때의 업데이트 확인을 끄는 공식 설정이다.</li>
+  </ul></li>
+<li><b>Claude Code</b>: 공식 문서의 환경변수 <code>DISABLE_AUTOUPDATER</code>를 썼다. 값이 1이면 자동 업데이트를 끈다. <code>settings.json</code>의 <code>env</code>에 두면 실행 방식(터미널, jevc 러너)과 관계없이 모든 세션에 적용된다.</li>
+<li>공식 설치기를 그대로 부르지 않은 이유
+  <ul>
+  <li>Codex 설치기는 PATH에 <code>~/.local/bin</code>이 없으면 셸 프로필을 고친다. 그 프로필은 레포의 <code>.zshrc</code> 링크다.</li>
+  <li>Claude 설치기는 셸 통합을 설정한다.</li>
+  <li>그래서 같은 배치 구조와 해시 검증을 <code>agents-sync</code>가 직접 한다.</li>
+  </ul></li>
+</ul>
+
+<h2>머신별 전후</h2>
+<div class="legend"><span style="background:var(--ok);color:var(--okfg)">일치</span><span style="background:var(--bad);color:var(--badfg)">불일치</span><span style="background:var(--na)">해당 없음</span></div>
+<ul>
+<li>러너 칸의 <code>(now X 재시작 전)</code>: 러너가 설정을 다시 읽기 전 지금 시작하는 버전</li>
+<li>hub Mac에는 <code>runner.json</code>이 없다(허브 서버가 직접 실행). 실행 중인 Claude 프로세스는 관리 경로 <code>~/.local/bin/claude</code>를 쓴다.</li>
+</ul>
+<div class="scroll"><table><thead><tr><th>항목</th><th colspan="2">worker (Linux)</th><th colspan="2">hnna (macOS)</th><th colspan="2">hub Mac (macOS)</th><th colspan="2">집컴 (Windows Git Bash)</th></tr><tr><th></th><th>전</th><th>후</th><th>전</th><th>후</th><th>전</th><th>후</th><th>전</th><th>후</th></tr></thead><tbody><tr><th>Codex 관리 경로</th><td class="bad">missing</td><td class="ok">0.177.4</td><td class="bad">missing</td><td class="ok">0.177.4</td><td class="ok">0.177.4</td><td class="ok">0.177.4</td><td class="bad">missing</td><td class="ok">0.177.4</td></tr><tr><th>Codex 로그인 zsh</th><td class="ok">0.177.4</td><td class="ok">0.177.4</td><td class="ok">0.177.4</td><td class="ok">0.177.4</td><td class="ok">0.177.4</td><td class="ok">0.177.4</td><td class="bad">0.174.0</td><td class="ok">0.177.4</td></tr><tr><th>Codex jevc 러너</th><td class="ok">0.177.4</td><td class="ok">0.177.4 (now 0.177.4 재시작 전)</td><td class="bad">missing</td><td class="ok">0.177.4 (now 0.177.4 재시작 전)</td><td class="ok">-</td><td class="ok">-</td><td class="bad">0.174.0</td><td class="bad">0.177.4 (now 0.174.0 재시작 전)</td></tr><tr><th>Codex 자동 업데이트</th><td class="bad">ON</td><td class="ok">off</td><td class="bad">ON</td><td class="ok">off</td><td class="bad">ON</td><td class="ok">off</td><td class="bad">ON</td><td class="ok">off</td></tr><tr><th>Claude 관리 경로</th><td class="bad">2.1.336</td><td class="ok">2.1.347</td><td class="bad">missing</td><td class="ok">2.1.347</td><td class="bad">2.1.341</td><td class="ok">2.1.347</td><td class="bad">2.1.336</td><td class="ok">2.1.347</td></tr><tr><th>Claude 로그인 zsh</th><td class="bad">2.1.336</td><td class="ok">2.1.347</td><td class="bad">2.1.332</td><td class="ok">2.1.347</td><td class="bad">2.1.341</td><td class="ok">2.1.347</td><td class="bad">2.1.336</td><td class="ok">2.1.347</td></tr><tr><th>Claude jevc 러너</th><td class="bad">2.1.336</td><td class="ok">2.1.347 (now 2.1.347 재시작 전)</td><td class="bad">2.1.332</td><td class="ok">2.1.347 (now 2.1.347 재시작 전)</td><td class="ok">-</td><td class="ok">-</td><td class="bad">2.1.308</td><td class="ok">2.1.347 (now 2.1.347 재시작 전)</td></tr><tr><th>Claude 자동 업데이트</th><td class="bad">ON</td><td class="ok">off</td><td class="ok">off</td><td class="ok">off</td><td class="bad">ON</td><td class="ok">off</td><td class="bad">ON</td><td class="ok">off</td></tr></tbody></table></div>
+
+<h3>적용 뒤 직접 확인</h3>
+<pre>worker   codex: codex-cli 0.177.4 | claude: 2.1.347 (Claude Code) | codex 경로 ~/.local/bin/codex
+hnna     codex: codex-cli 0.177.4 | claude: 2.1.347 (Claude Code) | codex 경로 ~/.local/bin/codex
+hub Mac  codex: codex-cli 0.177.4 | claude: 2.1.347 (Claude Code) | codex 경로 ~/.local/bin/codex
+집컴       codex: codex-cli 0.177.4 | claude: 2.1.347 (Claude Code) | codex 경로 %LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe</pre>
+
+<h2>인벤토리 (적용 뒤)</h2>
+<ul>
+<li>선언 열은 flake 잠금 파일이 정한 버전이다.</li>
+<li>node·pnpm·python·java·go는 레포마다 mise가 정하므로 머신 기본값만 보여 준다.</li>
+<li>집컴은 Nix가 없어 flake 도구가 선언 대상이 아니다.</li>
+</ul>
+<div class="scroll"><table><thead><tr><th>도구</th><th>선언</th><th>worker (Linux)</th><th>hnna (macOS)</th><th>hub Mac (macOS)</th><th>집컴 (Windows Git Bash)</th></tr></thead><tbody><tr><th>git</th><td>2.56.1</td><td class="ok">2.56.1</td><td class="ok">2.56.1</td><td class="ok">2.56.1</td><td class="ok">2.54.0.windows.1 (not declared)</td></tr><tr><th>gh</th><td>2.106.1</td><td class="ok">2.106.1</td><td class="ok">2.106.1</td><td class="ok">2.106.1</td><td class="ok">2.93.0 (not declared)</td></tr><tr><th>jq</th><td>1.8.2</td><td class="ok">1.8.2</td><td class="ok">1.8.2</td><td class="ok">1.8.2</td><td class="ok">- (not declared)</td></tr><tr><th>direnv</th><td>2.38.2</td><td class="ok">2.38.2</td><td class="ok">2.38.2</td><td class="ok">2.38.2</td><td class="ok">- (not declared)</td></tr><tr><th>rg</th><td>15.2.0</td><td class="ok">15.2.0</td><td class="ok">15.2.0</td><td class="ok">15.2.0</td><td class="ok">- (not declared)</td></tr><tr><th>mise</th><td>2026.12.7</td><td class="ok">2026.12.7</td><td class="ok">2026.12.7</td><td class="ok">2026.12.7</td><td class="ok">2026.12.7 (not declared)</td></tr><tr><th>node</th><td>레포별 mise</td><td class="ok">22.14.0</td><td class="ok">22.14.0</td><td class="ok">22.13.1</td><td class="ok">22.14.0</td></tr><tr><th>pnpm</th><td>레포별 mise</td><td class="ok">9.15.9</td><td class="ok">9.15.9</td><td class="ok">9.15.9</td><td class="ok">9.15.9</td></tr><tr><th>python3</th><td>레포별 mise</td><td class="ok">3.12.3</td><td class="ok">3.15.2</td><td class="ok">3.9.6</td><td class="ok">3.12.10</td></tr><tr><th>python</th><td>레포별 mise</td><td class="na">-</td><td class="na">-</td><td class="na">-</td><td class="ok">3.12.10</td></tr><tr><th>java</th><td>레포별 mise</td><td class="ok">21.0.13.1</td><td class="ok">21.0.13</td><td class="ok">21.0.12</td><td class="ok">21.0.12.1</td></tr><tr><th>go</th><td>레포별 mise</td><td class="ok">1.26.10</td><td class="ok">1.27.4</td><td class="ok">1.26.2</td><td class="ok">1.27.0</td></tr><tr><th>zsh</th><td>레포별 mise</td><td class="ok">5.9</td><td class="ok">5.9</td><td class="ok">5.9</td><td class="ok">5.9</td></tr><tr><th>nix</th><td>-</td><td class="ok">2.36.1</td><td class="ok">2.36.1</td><td class="ok">2.36.1</td><td class="na">-</td></tr></tbody></table></div>
+
+<h2>명령</h2>
+<table>
+<thead><tr><th>명령</th><th>하는 일</th></tr></thead>
+<tbody>
+<tr><td><code>nix/bin/agents-update</code></td><td>최신 릴리스 확인 → <code>agents.toml</code> 갱신 → 커밋·푸시(출력에 git 명령 표시) → 머신마다 <code>git pull</code> + <code>machine-apply</code> → doctor. 옵션: <code>--codex X --claude Y</code>, <code>--claude-channel stable</code>, <code>--no-commit</code>, <code>--no-push</code>, <code>--no-apply</code>, <code>--only</code></td></tr>
+<tr><td><code>nix/bin/machines-doctor</code></td><td>네 머신 비교 표(인벤토리 겸용). <code>--markdown</code>, <code>--json FILE</code>. 하나라도 어긋나면 종료 코드 1</td></tr>
+<tr><td><code>nix/bin/machine-apply</code></td><td>한 머신 적용: pull → Home Manager 활성화 또는 agents-sync → 러너 경로 정렬 → 재시작 뒤 옛 사본 정리</td></tr>
+<tr><td><code>nix/bin/agents-sync</code></td><td>이 머신에 선언 버전 설치. <code>--align-runner</code>, <code>--prune-legacy</code>, <code>--only codex|claude|none</code></td></tr>
+<tr><td><code>~/.config/dotfiles/machines.tsv</code></td><td>머신 목록(레포 밖). 한 줄은 <code>이름&lt;TAB&gt;명령</code>. 예시는 <code>nix/machines.example.tsv</code></td></tr>
+</tbody>
+</table>
+<pre>~/.dotfiles/nix/bin/agents-update          # 최신으로 일괄 업데이트 + 점검
+~/.dotfiles/nix/bin/machines-doctor        # 점검만</pre>
+
+<h2>남은 빈틈</h2>
+<table>
+<thead><tr><th>항목</th><th>상태</th><th>해결</th></tr></thead>
+<tbody>
+<tr><td>집컴 Codex 러너</td><td>설정은 관리 경로 0.177.4. 실행 중인 러너는 재시작 전까지 npm 0.174.0을 쓴다. 다른 jevc 작업이 그 사본으로 codex를 실행 중이다.</td><td>러너가 다음에 다시 시작하면 자동으로 해결된다(허브 업데이트 때 함께 재시작, 마지막 재시작 2026-12-14). 사람이 할 일은 없다.</td></tr>
+<tr><td>옛 npm·Homebrew 사본</td><td>worker·hnna npm codex 0.177.4, 집컴 npm codex 0.174.0·claude-code 2.1.347, hnna 호환 링크</td><td>러너 재시작 뒤 <code>agents-update --no-commit</code> 또는 <code>machine-apply</code>가 지운다. 쓰는 프로세스가 있으면 남긴다.</td></tr>
+<tr><td>Codex 데스크톱 앱의 app-server</td><td>hub Mac의 <code>packages/app-server-daemon</code>은 데스크톱 앱이 관리하는 별도 패키지다.</td><td>범위 밖(CLI만 선언)</td></tr>
+<tr><td>공개 레포의 기존 항목</td><td><code>.zshrc</code>에 사용자 홈 절대 경로가 든 <code>PNPM_HOME</code> 줄이 원래부터 있다.</td><td>사람이 넣은 항목이라 바꾸지 않고 알림만 한다.</td></tr>
+</tbody>
+</table>
+
+<h2>배운 점</h2>
+<ul>
+<li>jevc 러너는 <code>runner.json</code>의 <code>agents.*.bin</code>을 시작할 때만 읽는다. 바이너리 파일이 바뀌면 다시 감지한다.
+  <ul><li>즉시 반영: 러너가 이미 가리키는 경로를 관리 바이너리로 바꾼다.</li><li>영구 반영: 설정을 바꾼다.</li></ul></li>
+<li>머신마다 설치 방식이 달랐다: npm 전역(worker·hnna·집컴 Codex), Homebrew cask(hnna Claude), npm <code>claude.exe</code>(집컴 러너), standalone·native(hub). 러너가 부르는 경로와 셸이 고르는 경로가 서로 달랐다.</li>
+<li>개인 curlrc에 <code>-w</code> 출력 형식이 있으면 내려받은 파일 끝에 측정 결과가 붙는다. 스크립트에서는 <code>curl -q</code>로 curlrc를 무시한다.</li>
+<li>Windows에서 실행 중인 exe는 지울 수 없고 이름만 바꿀 수 있다. junction은 <code>rm -rf</code>가 아니라 <code>rmdir</code>로 지운다.</li>
+</ul>
+</main>
+</body>
+</html>
