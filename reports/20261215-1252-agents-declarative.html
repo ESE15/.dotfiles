@@ -166,7 +166,7 @@ hub Mac  codex: codex-cli 0.177.4 | claude: 2.1.347 (Claude Code) | codex 경로
 <li>jevc 러너는 <code>runner.json</code>의 <code>agents.*.bin</code>을 시작할 때만 읽는다. 바이너리 파일이 바뀌면 다시 감지한다.
   <ul><li>즉시 반영: 러너가 이미 가리키는 경로를 관리 바이너리로 바꾼다.</li><li>영구 반영: 설정을 바꾼다.</li></ul></li>
 <li>머신마다 설치 방식이 달랐다: npm 전역(worker·hnna·집컴 Codex), Homebrew cask(hnna Claude), npm <code>claude.exe</code>(집컴 러너), standalone·native(hub). 러너가 부르는 경로와 셸이 고르는 경로가 서로 달랐다.</li>
-<li>개인 curlrc에 <code>-w</code> 출력 형식이 있으면 내려받은 파일 끝에 측정 결과가 붙는다. 스크립트에서는 <code>curl -q</code>로 curlrc를 무시한다.</li>
+<li>Linux·Windows의 대화형 zsh에서 <code>curl</code>은 측정 결과를 덧붙이는 별칭(<code>curlTime</code>)이다. 대화형으로 받은 내용을 그대로 파싱하면 깨진다. 스크립트는 bash로 돌고 <code>curl -q</code>로 개인 curlrc도 무시한다.</li>
 <li>Windows에서 실행 중인 exe는 지울 수 없고 이름만 바꿀 수 있다. junction은 <code>rm -rf</code>가 아니라 <code>rmdir</code>로 지운다.</li>
 </ul>
 </main>
