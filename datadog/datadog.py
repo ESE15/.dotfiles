@@ -144,6 +144,8 @@ def run_pup(args):
     child["DD_SITE"] = site(keys)
     child["DD_READ_ONLY"] = "1"
     child["PUP_NO_UPDATE_CHECK"] = "1"
+    # Keys come from the env file; skip the OS keychain (absent in SSH sessions).
+    child.setdefault("DD_TOKEN_STORAGE", "file")
     argv = [binary, "--read-only"] + list(args)
     if IS_WINDOWS:
         sys.exit(subprocess.call(argv, env=child))
