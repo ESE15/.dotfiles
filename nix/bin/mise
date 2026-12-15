@@ -1,0 +1,8 @@
+#!/bin/bash
+# Preserve the invoked name when a shim such as node points at this wrapper.
+managed_mise="$HOME/.local/share/dotfiles/bin/mise"
+if [ ! -x "$managed_mise" ]; then
+  printf '%s\n' 'Activate the dotfiles Home Manager profile before using this mise wrapper.' >&2
+  exit 1
+fi
+exec -a "$0" "$managed_mise" "$@"

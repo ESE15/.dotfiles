@@ -280,11 +280,7 @@ fi
 
 # Unix Nix installs provide one of these profile scripts.
 if [[ $dotfiles_os == linux || $dotfiles_os == macos ]]; then
-  if [[ -r /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]]; then
-    source /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
-  elif [[ -r ~/.nix-profile/etc/profile.d/nix.sh ]]; then
-    source ~/.nix-profile/etc/profile.d/nix.sh
-  fi
+  source "${dotfiles_zsh_dir:h}/nix/shell/nix-profile.sh"
 fi
 
 # Activate last so repo runtimes take precedence over the Nix profile.

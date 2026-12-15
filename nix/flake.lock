@@ -1,0 +1,74 @@
+{
+  "nodes": {
+    "home-manager": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797052598,
+        "narHash": "sha256-zybrwawu3muLEEEariE7Jb8cQQV/UyjmL5q3OzTJVmU=",
+        "ref": "release-26.11",
+        "rev": "3be7d9ff828ecc71ea5f1228ccaa235e59c510a0",
+        "revCount": 7659,
+        "type": "git",
+        "url": "https://github.com/nix-community/home-manager.git"
+      },
+      "original": {
+        "ref": "release-26.11",
+        "type": "git",
+        "url": "https://github.com/nix-community/home-manager.git"
+      }
+    },
+    "mise-darwin": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797073191,
+        "narHash": "sha256-j+sLJaZMWhEAhsPg66cmLtH7aNcGYtVxVwYPNQNkW/k=",
+        "type": "tarball",
+        "url": "https://mise.jdx.dev/v2026.12.7/mise-v2026.12.7-macos-arm64.tar.gz"
+      },
+      "original": {
+        "type": "tarball",
+        "url": "https://mise.jdx.dev/v2026.12.7/mise-v2026.12.7-macos-arm64.tar.gz"
+      }
+    },
+    "mise-release": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797074954,
+        "narHash": "sha256-G/cDI7BGnfA3L9ghkqAB7ZDVxBUG27mIUt1e+1no9v4=",
+        "type": "tarball",
+        "url": "https://mise.jdx.dev/v2026.12.7/mise-v2026.12.7-linux-x64.tar.gz"
+      },
+      "original": {
+        "type": "tarball",
+        "url": "https://mise.jdx.dev/v2026.12.7/mise-v2026.12.7-linux-x64.tar.gz"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1797080969,
+        "narHash": "sha256-e75gZ8mhV54TgxqveNHdbWjm2ImycscuYqIEdrrK/u4=",
+        "rev": "58e53358af19e473a0a55e705e06bcd553336db3",
+        "type": "tarball",
+        "url": "https://releases.nixos.org/nixpkgs/26.11/nixpkgs-26.11pre1131844.58e53358af19/nixexprs.tar.zst"
+      },
+      "original": {
+        "type": "tarball",
+        "url": "https://channels.nixos.org/nixpkgs-26.11/nixexprs.tar.zst"
+      }
+    },
+    "root": {
+      "inputs": {
+        "home-manager": "home-manager",
+        "mise-darwin": "mise-darwin",
+        "mise-release": "mise-release",
+        "nixpkgs": "nixpkgs"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

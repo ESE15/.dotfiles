@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+node_bin=$(readlink -f "$(command -v node)")
+node_prefix=$(dirname "$(dirname "$node_bin")")
+node_gyp="$node_prefix/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js"
+if [ ! -r "$node_gyp" ]; then
+  printf '%s\n' 'node-gyp: the selected Node installation needs npm with bundled node-gyp' >&2
+  exit 127
+fi
+exec "$node_bin" "$node_gyp" "$@"

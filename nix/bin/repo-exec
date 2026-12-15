@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+if [ "$#" -eq 0 ]; then
+  printf '%s\n' 'Usage: repo-exec COMMAND [ARG ...]' >&2
+  exit 2
+fi
+devenv_dir="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)"
+"$devenv_dir/bin/prepare-repo"
+if [ "$(uname -s)" = Linux ] && ! command -v node-gyp >/dev/null 2>&1; then
+  PATH="$devenv_dir/compat/node-gyp:$PATH"
+  export PATH
+fi
+# Keep Corepack from writing packageManager during a managed command.
+export COREPACK_ENABLE_AUTO_PIN="${COREPACK_ENABLE_AUTO_PIN:-0}"
+exec "$devenv_dir/bin/mise" exec -- "$@"
