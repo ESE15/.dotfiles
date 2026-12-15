@@ -20,6 +20,9 @@ PROBE = os.path.join(NIX_DIR, "bin", "machine-probe")
 VERSION_RE = re.compile(r"(\d+\.\d+(?:\.\d+)?(?:[.-][0-9A-Za-z]+)*)")
 FLAKE_TOOLS = ["git", "gh", "jq", "direnv", "rg", "mise"]
 INVENTORY_TOOLS = ["node", "pnpm", "python3", "python", "java", "go", "zsh", "nix"]
+# datadog/datadog.py doctor --records: "datadog.<item>\t<ok|FAIL|skip> <detail>".
+DATADOG_ITEMS = [("pup", "datadog pup"), ("keys", "datadog keys"),
+                 ("claude-mcp", "datadog claude mcp"), ("codex-mcp", "datadog codex mcp")]
 
 
 def config_dir():
@@ -69,6 +72,19 @@ def parse_agents_toml(path):
             if m and section is not None:
                 section[m.group(1)] = m.group(2)
     return data
+
+
+def datadog_pup_version():
+    path = os.path.join(os.path.dirname(NIX_DIR), "datadog", "pup.lock")
+    try:
+        with open(path, encoding="utf-8") as f:
+            for raw in f:
+                parts = raw.split()
+                if len(parts) == 2 and parts[0] == "version":
+                    return parts[1]
+    except OSError:
+        pass
+    return ""
 
 
 def version_of(text):
@@ -185,6 +201,12 @@ def check_machine(name, rec, declared, flake):
             rows[tool] = (have or "missing", ok)
         else:
             rows[tool] = ((have or "-") + " (not declared)", True)
+    for item, row in DATADOG_ITEMS:
+        state, _, detail = one(rec, "datadog." + item).partition(" ")
+        if not state:
+            rows[row] = ("missing", False)
+        else:
+            rows[row] = (detail or state, state in ("ok", "skip"))
     for tool in INVENTORY_TOOLS:
         have = version_of(one(rec, "tool.%s.version" % tool))
         if have:
@@ -198,7 +220,7 @@ def check_machine(name, rec, declared, flake):
 ROW_ORDER = [
     "codex managed", "codex shell", "codex runner", "codex autoupdate",
     "claude managed", "claude shell", "claude runner", "claude autoupdate",
-] + FLAKE_TOOLS + INVENTORY_TOOLS
+] + FLAKE_TOOLS + [row for _, row in DATADOG_ITEMS] + INVENTORY_TOOLS
 
 
 def render(machines, results, declared, flake, use_markdown):
@@ -210,6 +232,8 @@ def render(machines, results, declared, flake, use_markdown):
     for tool in FLAKE_TOOLS:
         versions = sorted({flake.get(p, {}).get(tool, "") for p in ("linux", "darwin")} - {""})
         expected[tool] = "/".join(versions)
+    expected.update({"datadog pup": datadog_pup_version(), "datadog keys": "present",
+                     "datadog claude mcp": "registered", "datadog codex mcp": "registered"})
     header = ["item", "declared"] + names
     table = []
     for row in ROW_ORDER:

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Bring this machine to the repo's declaration: pull, activate Home Manager
 # where Nix is set up (it installs the agent CLIs), otherwise run agents-sync,
-# then point the jevc runner at the managed agent paths.
+# then point the jevc runner at the managed agent paths and install the
+# Datadog CLI and MCP registrations (datadog/install).
 set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
@@ -36,3 +37,5 @@ if [ -n "$profile" ] && [ -r "$machine_nix" ] && command -v nix >/dev/null 2>&1;
 else
   bash "$repo/nix/bin/agents-sync" --align-runner
 fi
+# Datadog CLI and MCP registrations (needs the agent CLIs installed above).
+bash "$repo/datadog/install"

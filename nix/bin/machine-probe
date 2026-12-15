@@ -221,4 +221,12 @@ case "$os" in
       sort | uniq -c | awk '{ n = $1; $1 = ""; sub(/^ /, ""); split($0, a, "\t"); printf "%s\t%s (x%s)\n", a[1], a[2], n }'
     ;;
 esac
+# Datadog read access (datadog/install): pup version, key presence (never
+# values) and the Claude/Codex MCP registrations.
+dotfiles_dir=$HOME/.dotfiles
+if [ -n "$python_bin" ] && [ -f "$dotfiles_dir/datadog/datadog.py" ]; then
+  with_timeout "$python_bin" "$dotfiles_dir/datadog/datadog.py" doctor --records </dev/null 2>/dev/null
+else
+  emit datadog.pup "FAIL datadog/datadog.py or python not found"
+fi
 emit probe.done yes

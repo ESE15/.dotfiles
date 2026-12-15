@@ -1,0 +1,143 @@
+#!/bin/bash
+# Install the pinned pup CLI, the `datadog` command and the Datadog MCP
+# registrations for Claude Code and Codex. Safe to run again.
+# Keys are never read here except to find DD_SITE for the MCP URL.
+set -euo pipefail
+umask 077
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+script="$here/datadog.py"
+lock="$here/pup.lock"
+data="${XDG_DATA_HOME:-$HOME/.local/share}/dotfiles/datadog"
+bin_dir="$HOME/.local/bin"
+
+case "$(uname -s)" in
+    MINGW*|MSYS*) os=Windows ;;
+    Darwin) os=Darwin ;;
+    Linux) os=Linux ;;
+    *) printf 'Unsupported system\n' >&2; exit 1 ;;
+esac
+case "$(uname -m)" in
+    arm64|aarch64) arch=arm64 ;;
+    x86_64|amd64) arch=x86_64 ;;
+    *) printf 'Unsupported machine\n' >&2; exit 1 ;;
+esac
+
+native_path() {
+    if [[ $os == Windows ]]; then cygpath -m "$1"; else printf '%s' "$1"; fi
+}
+
+python=''
+for candidate in python3 python; do
+    found=$(command -v "$candidate" 2>/dev/null || true)
+    if [[ -n $found ]] && "$found" -c 'import sys; sys.exit(sys.version_info < (3, 8))' 2>/dev/null; then
+        python=$found
+        break
+    fi
+done
+[[ -n $python ]] || { printf 'python 3.8 or newer is required\n' >&2; exit 1; }
+
+version=$(awk '$1 == "version" { print $2 }' "$lock")
+if [[ $os == Windows ]]; then
+    asset="pup_${version}_${os}_${arch}.zip"
+    exe=pup.exe
+else
+    asset="pup_${version}_${os}_${arch}.tar.gz"
+    exe=pup
+fi
+sum=$(awk -v a="$asset" '$1 == a { print $2 }' "$lock")
+[[ -n $sum ]] || { printf 'No pinned checksum for %s\n' "$asset" >&2; exit 1; }
+
+target="$data/pup-$version/$exe"
+if [[ -x $target ]] && [[ $("$target" --version 2>/dev/null) == "pup $version" ]]; then
+    printf 'pup %s already installed\n' "$version"
+else
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    curl -fsSL --retry 3 -o "$work/$asset" \
+        "https://github.com/DataDog/pup/releases/download/v$version/$asset"
+    if command -v sha256sum >/dev/null; then
+        actual=$(sha256sum "$work/$asset" | awk '{ print $1 }')
+    else
+        actual=$(shasum -a 256 "$work/$asset" | awk '{ print $1 }')
+    fi
+    [[ $actual == "$sum" ]] || { printf 'Checksum mismatch for %s\n' "$asset" >&2; exit 1; }
+    mkdir -p "$work/x"
+    if [[ $asset == *.zip ]]; then
+        unzip -q "$work/$asset" -d "$work/x"
+    else
+        tar -xzf "$work/$asset" -C "$work/x"
+    fi
+    found=$(find "$work/x" -type f -name "$exe" | head -n 1)
+    [[ -n $found ]] || { printf '%s not found in %s\n' "$exe" "$asset" >&2; exit 1; }
+    mkdir -p "$data/pup-$version"
+    install -m 755 "$found" "$target.tmp"
+    mv -f "$target.tmp" "$target"
+    printf 'Installed pup %s\n' "$version"
+fi
+# Remove other pup versions this installer placed.
+for old in "$data"/pup-*; do
+    if [[ -d $old && $old != "$data/pup-$version" ]]; then
+        rm -rf "$old"
+    fi
+done
+
+# `datadog` command for zsh/bash, plus a .cmd shim for PowerShell and cmd on Windows.
+mkdir -p "$bin_dir"
+shim=$(mktemp "$bin_dir/.datadog.XXXXXX")
+printf '#!/bin/sh\n# Managed by .dotfiles datadog/install\nexec "%s" "%s" "$@"\n' "$python" "$script" > "$shim"
+chmod 755 "$shim"
+mv -f "$shim" "$bin_dir/datadog"
+py_native=$(native_path "$python")
+script_native=$(native_path "$script")
+if [[ $os == Windows ]]; then
+    printf '@"%s" "%s" %%*\r\n' "$py_native" "$script_native" > "$bin_dir/datadog.cmd"
+fi
+
+url=$("$python" "$script" mcp-url)
+
+# Commands stored in agent configs: unquoted when possible so bash, cmd and
+# PowerShell all run them.
+command_line() {
+    local out='' word
+    for word in "$@"; do
+        if [[ $word == *[[:space:]\'\"]* ]]; then
+            word="\"$word\""
+        fi
+        out+="${out:+ }$word"
+    done
+    printf '%s' "$out"
+}
+
+find_tool() {
+    local name=$1 dir
+    command -v "$name" 2>/dev/null && return
+    for dir in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin; do
+        [[ -x $dir/$name ]] && { printf '%s\n' "$dir/$name"; return; }
+    done
+    if [[ -d $HOME/.nvm/versions/node ]]; then
+        ls -1d "$HOME"/.nvm/versions/node/*/bin/"$name" 2>/dev/null | sort -r | head -n 1
+    fi
+}
+
+claude=$(find_tool claude || true)
+if [[ -n $claude ]]; then
+    helper=$(command_line "$py_native" "$script_native" mcp-headers)
+    config=$("$python" -c 'import json, sys; print(json.dumps({"type": "http", "url": sys.argv[1], "headersHelper": sys.argv[2]}))' "$url" "$helper")
+    "$claude" mcp remove --scope user datadog >/dev/null 2>&1 || true
+    "$claude" mcp add-json --scope user datadog "$config" >/dev/null
+    printf 'Claude Code: registered datadog MCP (%s)\n' "$url"
+else
+    printf 'Claude Code not found; skipped MCP registration\n'
+fi
+
+codex=$(find_tool codex || true)
+if [[ -n $codex ]]; then
+    "$codex" mcp remove datadog >/dev/null 2>&1 || true
+    "$codex" mcp add datadog -- "$py_native" "$script_native" mcp-stdio >/dev/null
+    printf 'Codex: registered datadog MCP (stdio bridge to %s)\n' "$url"
+else
+    printf 'Codex not found; skipped MCP registration\n'
+fi
+
+printf 'Check with: datadog doctor\n'

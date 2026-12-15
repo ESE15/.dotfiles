@@ -25,6 +25,52 @@ macOS에서는 TTY와 파이프의 zsh 완성 덤프를 따로 둡니다. kubect
 
 Home Manager에서는 패키지를 관리합니다. 이미 쓰던 `.zshrc` 링크가 Home Manager 설정에 있으면 같은 레포 파일을 가리키게 합니다. Home Manager의 별도 zsh 초기화는 끕니다.
 
+## Datadog 읽기 접근
+
+에이전트 세션(Claude Code, Codex)과 터미널에서 Datadog을 읽기 전용으로 조회한다. 키는 레포에 두지 않는다.
+
+| 구성 | 위치 | 동작 |
+| --- | --- | --- |
+| `pup` CLI | `datadog/pup.lock` | 버전·체크섬 고정. `~/.local/share/dotfiles/datadog/`에 설치 |
+| `datadog` 명령 | `~/.local/bin/datadog` (Windows는 `datadog.cmd`도) | 키를 읽어 `pup --read-only` 실행. `pup api`는 GET만 허용 |
+| Claude Code MCP | 사용자 범위 `datadog` | Datadog 원격 MCP(HTTP). `headersHelper`가 요청 때 키를 읽음 |
+| Codex MCP | `~/.codex/config.toml`의 `datadog` | `datadog.py mcp-stdio`(Python 표준 라이브러리 브리지)가 원격 MCP로 전달 |
+
+### 키
+
+`~/.env.mcp`(권한 600, 레포 밖)에 세 줄을 둔다. 셸 환경 변수로 내보내지 않고, `datadog` 명령과 MCP 도우미만 이 파일을 읽는다.
+
+```sh
+DD_API_KEY=...
+DD_APP_KEY=...        # 읽기 범위만 준 Application Key
+DD_SITE=datadoghq.com # 조직의 사이트. 예: datadoghq.eu, us5.datadoghq.com
+```
+
+`DD_ACCESS_TOKEN`(Personal·Service Access Token)이 있으면 MCP는 그 토큰을 우선 쓴다. Application Key는 필요한 읽기 범위(`monitors_read`, `metrics_read`, `timeseries_query`, `events_read`, `logs_read_data`, `dashboards_read`, `incident_read`, `apm_read` 등)만 준다. 쓰기 차단은 `--read-only`와 키 범위의 두 겹이다.
+
+### 설치와 점검
+
+```sh
+bash ~/.dotfiles/datadog/install   # pup 설치, datadog 명령, Claude·Codex MCP 등록 (다시 실행해도 됨)
+datadog doctor                     # 버전, 키 유무(값은 출력 안 함), MCP 등록 확인
+datadog doctor --live              # 키 검증과 MCP 도구 목록까지
+~/.dotfiles/nix/bin/machines-doctor  # 모든 머신 표에 datadog 행(pup, keys, claude mcp, codex mcp)
+```
+
+`nix/bin/machine-apply`가 에이전트 CLI를 맞춘 뒤 `datadog/install`을 실행한다. `DD_SITE`를 바꾸면 MCP 주소가 달라지므로 설치를 다시 실행한다. Windows는 Git Bash와 Python 3이 필요하다.
+
+### 사용 예
+
+```sh
+datadog monitors get <monitor-id>
+datadog monitors list --tags "env:prod" -o table
+datadog events list --from 1h
+datadog logs search --query "service:web status:error" --from 15m
+datadog metrics query --query "avg:system.cpu.user{*}" --from 1h
+```
+
+MCP 도구는 Claude Code `/mcp`, `codex mcp list`에서 `datadog`으로 보인다. `pup` 버전을 올릴 때는 릴리스의 체크섬 파일로 `pup.lock`의 네 줄을 함께 바꾸고 각 머신에서 설치를 다시 실행한다.
+
 ## 나머지 설정과 되돌리기
 
 `--zsh-only`를 빼면 기존 전체 설치 방식으로 zinit·vim-plug를 준비하고 Powerlevel10k·Git·Vim·htop 설정을 연결합니다. 기존 링크와 로컬 파일을 먼저 확인한 뒤 실행합니다.
