@@ -8,6 +8,8 @@ process or the request headers. Nothing here prints a key value.
   datadog mcp-headers       JSON headers for Claude Code's headersHelper
   datadog mcp-stdio         stdio bridge to the remote MCP server (Codex)
   datadog mcp-url           MCP endpoint for the configured site
+  datadog keys sync [--check]  copy this machine's DD_* lines to every machine
+                            in machines.tsv and check a read-only call there
   datadog doctor [--live]   check the installation on this machine
                             (nix/bin/machines-doctor shows it for every machine)
 """
@@ -443,6 +445,10 @@ def main(argv):
         print(mcp_url(load_keys()))
     elif command == "doctor":
         doctor(rest)
+    elif command == "keys" and rest[:1] == ["sync"]:
+        sys.path.insert(0, HERE)
+        import keysync
+        sys.exit(keysync.main(rest[1:], load_keys))
     else:
         run_pup(argv)
 

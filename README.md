@@ -48,6 +48,8 @@ DD_APP_KEY=...        # 읽기 범위만 준 Application Key
 DD_SITE=datadoghq.com # 조직의 사이트. 예: datadoghq.eu, us5.datadoghq.com
 ```
 
+한 머신에 키를 넣은 뒤 그 머신에서 `datadog keys sync`를 실행하면 `machines.tsv`(아래 `machines-doctor`와 같은 파일)의 모든 머신에 DD_* 줄을 복사한다. 이어서 머신마다 키 줄 수, 원본과 같은지, 파일 권한, MCP 등록, 키 검증, MCP 도구 목록, 모니터 1건 조회를 표로 보여 준다. 값은 출력하지 않고 각 머신의 SSH 표준 입력으로만 보낸다. `--check`는 복사 없이 확인만 한다.
+
 `DD_ACCESS_TOKEN`(Personal·Service Access Token)이 있으면 MCP는 그 토큰을 우선 쓴다. Application Key는 필요한 읽기 범위(`monitors_read`, `metrics_read`, `timeseries_query`, `events_read`, `logs_read_data`, `dashboards_read`, `incident_read`, `apm_read` 등)만 준다. 쓰기 차단은 `--read-only`와 키 범위의 두 겹이다.
 
 ### 설치와 점검
