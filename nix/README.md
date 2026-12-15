@@ -19,6 +19,7 @@ Git Bash는 기존 zsh 초기화 경로를 사용한다.
 Nix가 설치된 터미널에서 운영체제에 맞는 프로필을 빌드한 뒤 활성화한다.
 
 ```sh
+. "$HOME/.dotfiles/nix/shell/nix-profile.sh"
 profile=linux # Apple Silicon에서는 darwin
 activation=$(nix build --impure --no-link --print-out-paths --no-write-lock-file \
   "$HOME/.dotfiles/nix#homeConfigurations.$profile.activationPackage") &&
