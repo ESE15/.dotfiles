@@ -30,8 +30,8 @@
             version = "2026.12.7";
             src = miseSources.${pkgs.stdenv.hostPlatform.system};
             dontUnpack = true;
-            nativeBuildInputs = nixpkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.autoPatchelfHook ];
-            buildInputs = nixpkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.stdenv.cc.cc.lib ];
+            nativeBuildInputs = nixpkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.autoPatchelfHook ];
+            buildInputs = nixpkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.stdenv.cc.cc.lib ];
             installPhase = ''
               runHook preInstall
               install -Dm755 "$src/bin/mise" "$out/bin/mise"

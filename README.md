@@ -23,6 +23,8 @@ Windows Git Bash의 FarmStack에서는 일반 zsh에서 `pnpm install --frozen-l
 
 macOS에서는 TTY와 파이프의 zsh 완성 덤프를 따로 둡니다. kubectl 완성과 direnv 훅은 해당 실행 파일의 파일 정보가 바뀌면 다시 생성합니다. macOS 홈에서 nvm 0.40.5가 표준 설치 경로의 현재 Node 또는 단일 기본 버전을 고르는 경우, 그 버전을 바로 활성화합니다. 다른 nvm 설치 구조나 버전 선택은 nvm의 자동 활성화로 처리합니다. 캐시는 사용자 캐시 디렉터리(기본값 `~/.cache/dotfiles/zsh`)에 있고 사용할 수 없으면 원래 초기화 경로를 씁니다.
 
+Codex와 Claude Code의 버전은 `nix/agents.toml`이 네 운영체제 모두에 대해 정합니다. 적용(`nix/bin/agents-update`)과 점검(`nix/bin/machines-doctor`)은 `nix/README.md`에 있습니다.
+
 Home Manager에서는 패키지를 관리합니다. 이미 쓰던 `.zshrc` 링크가 Home Manager 설정에 있으면 같은 레포 파일을 가리키게 합니다. Home Manager의 별도 zsh 초기화는 끕니다.
 
 ## Datadog 읽기 접근

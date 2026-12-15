@@ -10,17 +10,21 @@ codex_archive=''
 claude_binary=''
 only=''
 align_runner=false
+prune_legacy=false
 
 usage() {
   cat <<'USAGE'
-Usage: agents-sync [--manifest FILE] [--only codex|claude] [--align-runner]
-                   [--codex-archive FILE] [--claude-binary FILE]
+Usage: agents-sync [--manifest FILE] [--only codex|claude|none] [--align-runner]
+                   [--prune-legacy] [--codex-archive FILE] [--claude-binary FILE]
 
 Installs the declared official releases into versioned directories and then
 switches the visible links, so running processes keep their files.
   --codex-archive / --claude-binary  use an already downloaded file (Nix store)
   --align-runner                     point the jevc runner's agent bins at the
                                      managed paths (backup kept next to it)
+  --prune-legacy                     remove npm/Homebrew copies and compatibility
+                                     links once the runner has restarted onto the
+                                     managed paths and no process uses them
 USAGE
 }
 
@@ -31,6 +35,7 @@ while [ "$#" -gt 0 ]; do
     --claude-binary) claude_binary=$2; shift 2 ;;
     --only) only=$2; shift 2 ;;
     --align-runner) align_runner=true; shift ;;
+    --prune-legacy) prune_legacy=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -373,12 +378,105 @@ PY
   say "runner config now names the managed agent paths (backup ${backup##*/}); the runner reads it at its next start"
 }
 
+# --- Old package-manager copies, removed only when nothing can start them ---
+runner_dir() {
+  if [ "$os" = windows ]; then printf '%s\n' "$HOME/AppData/Local/jevc-runner"; else printf '%s\n' "$HOME/.jevc-runner"; fi
+}
+
+runner_settled() {
+  # True when no runner exists, or it started after the last agent-path change.
+  local dir pid tool started elapsed backup changed
+  dir=$(runner_dir)
+  [ -f "$dir/runner.json" ] || return 0
+  backup=$(ls -t "$dir"/runner.json.before-agents-* 2>/dev/null | head -n 1)
+  [ -n "$backup" ] || return 1
+  tool=$(json_tool) || return 1
+  if [ "$tool" = jq ]; then
+    pid=$(jq -r '.pid // empty' "$dir/status.json" 2>/dev/null)
+  else
+    pid=$("$tool" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pid", ""))' "$dir/status.json" 2>/dev/null)
+  fi
+  [ -n "$pid" ] || return 1
+  if [ "$os" = windows ]; then
+    started=$(powershell.exe -NoProfile -Command "[DateTimeOffset]::new((Get-Process -Id $pid -ErrorAction Stop).StartTime).ToUnixTimeSeconds()" 2>/dev/null | tr -d '\r')
+  else
+    elapsed=$(ps -o etime= -p "$pid" 2>/dev/null | tr -d ' ')
+    [ -n "$elapsed" ] || return 1
+    started=$(( $(date +%s) - $(printf '%s\n' "$elapsed" | awk -F'[-:]' '{ n = NF; s = $n + 60 * $(n-1); if (n >= 3) s += 3600 * $(n-2); if (n == 4) s += 86400 * $1; print s }') ))
+  fi
+  changed=$(stat -c %Y "$backup" 2>/dev/null || stat -f %m "$backup")
+  [ -n "$started" ] && [ "$started" -gt "$changed" ]
+}
+
+in_use() {
+  # in_use DIR: a running process executes a file under DIR.
+  local dir=$1 p exe
+  case "$os" in
+    linux)
+      for p in /proc/[0-9]*; do
+        exe=$(readlink "$p/exe" 2>/dev/null) || continue
+        case "$exe" in "$dir"/*) return 0 ;; esac
+      done
+      return 1 ;;
+    darwin) ps -axo comm= 2>/dev/null | grep -qF "$dir/" ;;
+    windows)
+      # Junctions (nvm4w) change the prefix, so match the package's own segments.
+      local tail
+      tail=$(printf '%s' "$dir" | awk -F/ '{ print $(NF-1) "\\" $NF }')
+      powershell.exe -NoProfile -Command "if (Get-Process | Where-Object { \$_.Path -like '*\\$tail\\*' }) { exit 0 } else { exit 1 }" >/dev/null 2>&1 ;;
+  esac
+}
+
+prune_legacy_copies() {
+  if ! runner_settled; then
+    say "legacy copies kept: the jevc runner has not restarted onto the managed paths yet"
+    return 0
+  fi
+  local prefix modules npm pkg
+  for prefix in "$HOME"/.nvm/versions/node/* /c/nvm4w/nodejs; do
+    if [ -x "$prefix/bin/npm" ]; then npm=$prefix/bin/npm; modules=$prefix/lib/node_modules
+    elif [ -x "$prefix/npm" ]; then npm=$prefix/npm; modules=$prefix/node_modules
+    else continue; fi
+    for pkg in @openai/codex @anthropic-ai/claude-code; do
+      [ -d "$modules/$pkg" ] || continue
+      if in_use "$modules/$pkg"; then
+        say "kept $modules/$pkg: a running process uses it"
+        continue
+      fi
+      PATH="$(dirname "$npm"):$PATH" "$npm" uninstall -g "$pkg" >/dev/null && say "removed npm $pkg from $prefix"
+    done
+  done
+  if command -v brew >/dev/null 2>&1 || [ -x /opt/homebrew/bin/brew ]; then
+    local brew_bin cask
+    brew_bin=$(command -v brew 2>/dev/null || printf '/opt/homebrew/bin/brew')
+    for cask in claude-code codex; do
+      [ -d "/opt/homebrew/Caskroom/$cask" ] || continue
+      if in_use "/opt/homebrew/Caskroom/$cask"; then
+        say "kept Homebrew cask $cask: a running process uses it"
+        continue
+      fi
+      "$brew_bin" uninstall --cask "$cask" >/dev/null && say "removed Homebrew cask $cask"
+    done
+  fi
+  # Compatibility links that pointed an old runner path at the managed binary.
+  local link
+  for link in /opt/homebrew/bin/claude /opt/homebrew/bin/codex; do
+    case "$(readlink "$link" 2>/dev/null)" in
+      "$HOME/.local/bin/claude"|"$HOME/.local/bin/codex") rm -f "$link" && say "removed compatibility link $link" ;;
+    esac
+  done
+}
+
 case "$only" in
   '') sync_codex; sync_claude ;;
   codex) sync_codex ;;
   claude) sync_claude ;;
-  *) die "--only takes codex or claude" ;;
+  none) ;;
+  *) die "--only takes codex, claude or none" ;;
 esac
 if "$align_runner"; then
   align_runner_config
+fi
+if "$prune_legacy"; then
+  prune_legacy_copies
 fi

@@ -167,6 +167,7 @@ def main():
         return 0
 
     mod_path = os.path.join(NIX_DIR, "bin", "machines-doctor")
+    sys.dont_write_bytecode = True  # no __pycache__ inside the repo
     loader = importlib.machinery.SourceFileLoader("machines_doctor", mod_path)
     spec = importlib.util.spec_from_loader("machines_doctor", loader)
     doctor = importlib.util.module_from_spec(spec)
