@@ -7,6 +7,14 @@ case $OSTYPE in
   *) dotfiles_os=other ;;
 esac
 
+dotfiles_zsh_dir=${${(%):-%x}:A:h}/zsh
+dotfiles_cache_dir=
+if [[ $dotfiles_os == macos ]]; then
+  dotfiles_cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/zsh"
+  source "$dotfiles_zsh_dir/startup-cache.zsh"
+  _dotfiles_cache_ready || dotfiles_cache_dir=
+fi
+
 #
 # zinit
 #
@@ -155,7 +163,20 @@ fi
 # Completions
 #
 autoload -U +X bashcompinit && bashcompinit
-autoload -Uz compinit && compinit
+autoload -Uz compinit
+if [[ -n $dotfiles_cache_dir ]]; then
+  dotfiles_shell_mode="$ZSH_VERSION-pipe"
+  [[ -t 0 && -t 1 ]] && dotfiles_shell_mode="$ZSH_VERSION-tty"
+  dotfiles_dump="$dotfiles_cache_dir/zcompdump-$dotfiles_shell_mode"
+  if (( $+functions[zicompinit] )) &&
+      [[ -z ${ZINIT[ZCOMPDUMP_PATH]} || ${ZINIT[ZCOMPDUMP_PATH]} == "${ZDOTDIR:-$HOME}/.zcompdump" ]]; then
+    ZINIT[ZCOMPDUMP_PATH]=$dotfiles_dump
+  fi
+  compinit -d "$dotfiles_dump"
+  unset dotfiles_dump
+else
+  compinit
+fi
 
 ## terraform
 if (( $+commands[terraform] )); then
@@ -178,7 +199,13 @@ if hash dockerd 2>/dev/null; then
 fi
 
 export NVM_DIR="$HOME/.nvm"
-[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm
+if [[ -s $NVM_DIR/nvm.sh ]]; then
+  if [[ $dotfiles_os == macos && $PWD == "$HOME" ]]; then
+    source "$dotfiles_zsh_dir/nvm-home.zsh"
+  else
+    source "$NVM_DIR/nvm.sh"
+  fi
+fi
 [ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"  # This loads nvm bash_completion
 
 if [[ $dotfiles_os != git-bash ]] && (( $+commands[yarn] )) && dotfiles_yarn_bin=$(yarn global bin 2>/dev/null) && [[ -n $dotfiles_yarn_bin ]]; then
@@ -186,7 +213,11 @@ if [[ $dotfiles_os != git-bash ]] && (( $+commands[yarn] )) && dotfiles_yarn_bin
 fi
 
 if [[ $dotfiles_os != git-bash ]] && (( $+commands[kubectl] )); then
-  source <(kubectl completion zsh)
+  if [[ -n $dotfiles_cache_dir ]] && _dotfiles_cached_hook kubectl-completion "$commands[kubectl]" completion zsh; then
+    source "$dotfiles_cached_file"
+  else
+    source <(kubectl completion zsh)
+  fi
 fi
 
 # zsh 세팅
@@ -238,7 +269,11 @@ saveclip() {
 export GIT_DISCOVERY_ACROSS_FILESYSTEM=1
 
 if (( $+commands[direnv] )); then
-  eval "$(direnv hook zsh)"
+  if [[ -n $dotfiles_cache_dir ]] && _dotfiles_cached_hook direnv-hook "$commands[direnv]" hook zsh; then
+    eval "$(<"$dotfiles_cached_file")"
+  else
+    eval "$(direnv hook zsh)"
+  fi
 fi
 
 [[ -r ~/.zshrc.local ]] && source ~/.zshrc.local
@@ -253,7 +288,6 @@ if [[ $dotfiles_os == linux || $dotfiles_os == macos ]]; then
 fi
 
 # Activate last so repo runtimes take precedence over the Nix profile.
-dotfiles_zsh_dir=${${(%):-%x}:A:h}/zsh
 if (( $+commands[mise] )) || { [[ $dotfiles_os == git-bash ]] && (( $+commands[mise.exe] )); }; then
   source "$dotfiles_zsh_dir/mise.zsh"
 fi
@@ -261,4 +295,8 @@ if [[ $dotfiles_os == git-bash ]] && (( $+commands[pnpm] )); then
   source "$dotfiles_zsh_dir/farmstack-git-bash.zsh"
 fi
 
+if [[ $dotfiles_os == macos ]]; then
+  unset -f _dotfiles_cache_ready _dotfiles_cache_key _dotfiles_cached_hook _dotfiles_cached_nvm
+fi
+unset dotfiles_cache_dir dotfiles_cached_file dotfiles_cache_key dotfiles_shell_mode
 unset dotfiles_os dotfiles_fzf dotfiles_fzf_keys dotfiles_pyenv_clone dotfiles_yarn_bin dotfiles_zsh_dir
